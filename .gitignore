@@ -1,0 +1,33 @@
+# ---- Build-Ausgaben ----
+/build/
+build/
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock
+
+# ---- CMake ----
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+
+# ---- Python (host/tools) ----
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ---- Generierte Analyse-/Debug-Dumps ----
+*.wav
+*.csv
+!docs/**/*.csv
+
+# ---- Editor / OS ----
+.vscode/
+.idea/
+.DS_Store
+*.swp

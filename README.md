@@ -71,8 +71,8 @@ gibt ein JSON-Shot-Event auf Serial aus.
 
 ## Fortschritt (Arbeitsauftrag, Übergabe Abschnitt 10)
 
-- [x] **1. Repo-Gerüst + CMake für Host-Build von `shotdsp`**
-- [ ] 2. `synth_shot.py` + erste Unit-Tests (TDD für `shot_analyzer`)
+- [x] 1. Repo-Gerüst + CMake für Host-Build von `shotdsp`
+- [x] **2. `synth_shot.py` + erste Unit-Tests (TDD-RED-Baseline für Schritt 3)**
 - [ ] 3. `shotdsp` implementieren (Spektrogramm, Peak, Analyse, Confidence)
 - [ ] 4. ESP-IDF-Projekt: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe
 - [ ] 5. `adc_continuous`-Sampler + I2S-Trigger (Hardware-Pfad)
@@ -80,9 +80,20 @@ gibt ein JSON-Shot-Event auf Serial aus.
 - [ ] 7. BLE-Skelett (GATT-Service, Notify)
 - [ ] 8. Doku: Flash-Anleitung, serielle Kommandos, Tuning-Guide
 
-Die algorithmischen Funktionen (`sg_compute`, `peak_find`, `shot_analyze`,
-`confidence_score`) sind aktuell kompilierbare **Stubs** mit
-`TODO (Schritt 3)` und werden per TDD (Schritt 2) getrieben implementiert.
+**Test-Status (bewusste TDD-RED-Baseline):** Die Verhaltens-Spezifikation für
+Schritt 3 liegt als Tests vor. Grün sind `test_smoke` (Linkbarkeit) und
+`test_synth` (Signalgenerator-Infrastruktur). **Rot bis Schritt 3** sind
+`test_peak`, `test_spectrogram`, `test_confidence` und `test_shot_analyzer` —
+die algorithmischen Funktionen (`sg_compute`, `peak_find`, `shot_analyze`,
+`confidence_score`) sind noch kompilierbare **Stubs** mit `TODO (Schritt 3)`.
+Schritt 3 implementiert `shotdsp`, bis die gesamte Suite grün ist.
+
+Synthetische Signale erzeugen (Analyse/Plot am PC, Edge-Case-Presets):
+
+```bash
+python3 host/tools/synth_shot.py --preset double --csv shot.csv --wav shot.wav
+# Presets: clean | weak | clip | double | noball
+```
 
 ## TUNING
 

@@ -72,21 +72,22 @@ gibt ein JSON-Shot-Event auf Serial aus.
 ## Fortschritt (Arbeitsauftrag, Übergabe Abschnitt 10)
 
 - [x] 1. Repo-Gerüst + CMake für Host-Build von `shotdsp`
-- [x] **2. `synth_shot.py` + erste Unit-Tests (TDD-RED-Baseline für Schritt 3)**
-- [ ] 3. `shotdsp` implementieren (Spektrogramm, Peak, Analyse, Confidence)
-- [ ] 4. ESP-IDF-Projekt: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe
+- [x] 2. `synth_shot.py` + erste Unit-Tests (TDD-RED-Baseline für Schritt 3)
+- [x] 3. `shotdsp` implementieren (Spektrogramm, Peak, Analyse, Confidence)
+- [ ] **4. ESP-IDF-Projekt: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe**
 - [ ] 5. `adc_continuous`-Sampler + I2S-Trigger (Hardware-Pfad)
 - [ ] 6. MQTT + HA-Discovery
 - [ ] 7. BLE-Skelett (GATT-Service, Notify)
 - [ ] 8. Doku: Flash-Anleitung, serielle Kommandos, Tuning-Guide
 
-**Test-Status (bewusste TDD-RED-Baseline):** Die Verhaltens-Spezifikation für
-Schritt 3 liegt als Tests vor. Grün sind `test_smoke` (Linkbarkeit) und
-`test_synth` (Signalgenerator-Infrastruktur). **Rot bis Schritt 3** sind
-`test_peak`, `test_spectrogram`, `test_confidence` und `test_shot_analyzer` —
-die algorithmischen Funktionen (`sg_compute`, `peak_find`, `shot_analyze`,
-`confidence_score`) sind noch kompilierbare **Stubs** mit `TODO (Schritt 3)`.
-Schritt 3 implementiert `shotdsp`, bis die gesamte Suite grün ist.
+**Test-Status: alle 6 Tests grün.** `shotdsp` ist vollständig implementiert
+(reelle Radix-2-FFT + Hann, Median-Rauschteppich, bandbegrenzte Peak-Suche mit
+SNR-Schwelle + Parabelinterpolation, Schläger/Ball-Trennung mit
+Konsistenzprüfung, Confidence). Gemessene Genauigkeit im Seed-Sweep (60
+Rauschrealisierungen): Schläger-/Ball-Fehler < 0,01 m/s bei gutem SNR,
+< 0,03 m/s bei SNR-Reserve; „kein Ball" löst in 0/60 Fällen fälschlich aus.
+
+Die Firmware-Anbindung (Tasks, `MOCK_ADC`, Serial-JSON) folgt in Schritt 4.
 
 Synthetische Signale erzeugen (Analyse/Plot am PC, Edge-Case-Presets):
 

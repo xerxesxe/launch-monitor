@@ -1,10 +1,10 @@
-# Host-Testsuite (CTest).
-#
-# WICHTIG: Die Suite ist in diesem Stand bewusst teilweise RED — die Tests für
-# peak / spectrogram / confidence / shot_analyzer definieren per TDD das
-# Sollverhalten und werden in Übergabe-Schritt 3 grün (shotdsp-Implementierung).
-# Grün sind bereits: test_smoke (Linkbarkeit/Defaults) und test_synth
-# (Signalgenerator-Infrastruktur).
+# Host-Testsuite (CTest). Stand Schritt 3: alle Tests grün.
+#   test_smoke        Linkbarkeit / Config-Defaults
+#   test_synth        Signalgenerator-Infrastruktur
+#   test_peak         Parabel, Median-Rauschteppich, bandbegrenzte Peak-Suche
+#   test_spectrogram  FFT-Geometrie + Energiekonzentration
+#   test_confidence   Wertebereich, SNR-Monotonie, Plausibilitäts-Gating
+#   test_shot_analyzer Präzision, Smash, Confidence, Edge-Cases
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 

@@ -25,6 +25,7 @@ typedef struct {
     int   fft_size;
     int   fft_hop;
     float sample_rate_hz;
+    float doppler_hz_per_mps;  /* Frequenz->Geschwindigkeit: 161 Hz pro m/s */
 
     /* Analysefenster relativ zum Impact (ms) */
     int   club_win_start_ms;   /* z. B. -60 */

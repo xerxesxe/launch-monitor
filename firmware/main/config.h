@@ -19,24 +19,48 @@
 #include "shot_tuning.h"
 
 /* ======================================================================
- * 1. Pinbelegung — Wemos/LOLIN S3 Mini
+ * 1. Pinbelegung — Seeed Studio XIAO ESP32C6
  *
- * ACHTUNG Board-Variante: Auf dem S3 Mini **Pro** ist GPIO7 das VDD-Gate
- * der WS2812 und GPIO8 deren Datenleitung. Beim Pro müssen die I2S-Pins
- * wandern (z. B. GPIO13/14/21). Vor dem Löten die Variante prüfen.
- * Onboard belegt beim normalen Mini: GPIO47 (WS2812), GPIO0 (BOOT).
- * GPIO3 ist ein Strapping-Pin (JTAG-Quellenwahl) — meiden.
+ * ⚠ CHIPWECHSEL (ADR-49): Geplant war ein ESP32-S3 Mini mit GPIO1/5/6/7.
+ * Vorhanden ist ein XIAO ESP32C6. Dort sind GPIO5/6/7 GAR NICHT auf den
+ * Header geführt (nur auf Test-Pads unten) und zugleich Strapping-/JTAG-Pins.
+ * Der Pinplan ist deshalb neu — Details und Belege in docs/hardware-aufbau.md.
+ *
+ * Board-Label -> GPIO:
+ *   D0/A0=0  D1/A1=1  D2/A2=2  D3=21  D4/SDA=22  D5/SCL=23
+ *   D6/TX=16 D7/RX=17 D8/SCK=19 D9/MISO=20 D10/MOSI=18
+ *
+ * NICHT benutzen:
+ *   GPIO15  Onboard-LED + Strapping
+ *   GPIO9   BOOT-Taster + Strapping
+ *   GPIO12/13  USB D-/D+ (die Konsole!)
+ *   GPIO14  Antennenumschalter (Keramik <-> U.FL)
+ *   GPIO3   Power-Enable des Antennenschalters -> ADC1_CH3 fällt weg
+ *   GPIO4/5/8  Strapping-Pins (Seeeds Schaltplan warnt selbst)
+ *   GPIO0   ADC1_CH0, aber für Seeeds Batteriemessung vorgesehen
+ *   GPIO10/11, 24-30  im QFN32-Package nicht vorhanden
  * ====================================================================== */
 
-/* MAX9814 OUT -> ADC. Muss ADC1 sein (GPIO1-10) = ADC1_CHANNEL_0.
- * ADC2 ist auf dem S3 laut Errata ADC-183 für den DMA-/Digitalcontroller
- * defekt ("no fix scheduled") — nicht bloß WLAN-gestört. */
-#define LM_PIN_ADC_RADAR            1       /* GPIO1  = ADC1_CH0 */
+/* MAX9814 OUT -> ADC. Der C6 hat NUR ADC1 (7 Kanäle auf GPIO0-6), praktisch
+ * erreichbar sind auf dem XIAO aber nur GPIO0/1/2. GPIO2 = ADC1_CH2 ist der
+ * sauberste: keine Zweitfunktion, die stört.
+ *
+ * Immerhin: Das S3-Errata ADC-183 (ADC2 im DMA-Modus defekt) hat auf dem C6
+ * kein Gegenstück, weil es überhaupt nur eine ADC-Einheit gibt.
+ *
+ * ⚠ ABER: Errata ADC-1477 — auf Chip-Revision v0.0/v0.1 fehlen die unteren
+ * VIER Bit des ADC (effektiv 8 statt 12 Bit), OHNE Workaround. Revision vor
+ * dem Aufbau prüfen: `esptool.py chip_id`. Ab v0.2 behoben. */
+#define LM_PIN_ADC_RADAR            2       /* D2/A2 = GPIO2 = ADC1_CH2 */
 
-#define LM_PIN_I2S_WS               5       /* GPIO5  WS / LRCLK */
-#define LM_PIN_I2S_SCK              6       /* GPIO6  SCK / BCLK */
-#define LM_PIN_I2S_SD               7       /* GPIO7  SD / DOUT — s. Pro-Hinweis */
+#define LM_PIN_I2S_WS               21      /* D3        */
+#define LM_PIN_I2S_SCK              22      /* D4 / SDA  */
+#define LM_PIN_I2S_SD               23      /* D5 / SCL  */
 /* I2S L/R fest auf GND verdrahtet -> linker Kanal (kein Pin) */
+
+/* D6/GPIO16 und D7/GPIO17 bleiben frei — das ist UART0 und damit die
+ * Notfall-Konsole, falls USB-Serial/JTAG Probleme macht. D8/D9/D10 bleiben
+ * frei für SPI (späteres Display). */
 
 /* ======================================================================
  * 2. ADC
@@ -49,7 +73,10 @@
  * Praktische Folge: Gain lieber zu niedrig als zu hoch wählen.
  * ====================================================================== */
 #define LM_ADC_BITS                 12
-#define LM_ADC_ATTEN_DB             12      /* ADC_ATTEN_DB_12 */
+/* ADC_ATTEN_DB_12: auf dem C6 nutzbar bis 3300 mV (etwas besser als die
+ * 3100 mV des S3). ACHTUNG: Das Enum ADC_ATTEN_DB_12 existiert erst ab
+ * ESP-IDF v5.2 (bzw. v5.1.3/v5.0.5) — davor heißt es ADC_ATTEN_DB_11. */
+#define LM_ADC_ATTEN_DB             12
 
 /* Ringpuffer. 8192 Samples @ 40 kHz = 204,8 ms. Das Analysefenster braucht
  * LM_WINDOW_PRE_MS + LM_WINDOW_POST_MS = 160 ms, bleiben 44,8 ms Reserve
@@ -88,11 +115,17 @@
  * 6. Task-Layout
  *
  * WLAN/BLE stören den ADC. Messen und Senden werden zeitlich getrennt:
- * erst auswerten, dann publizieren. Zusätzlich laufen die Messtasks auf
- * Core 1 und der Netzwerkstack auf Core 0, damit eine lange Auswertung
- * den WLAN-Stack nicht verhungern lässt.
+ * erst auswerten, dann publizieren.
+ *
+ * ⚠ CORE-PINNING IST AUF DEM C6 WIRKUNGSLOS (ADR-50): Der C6 hat nur EINEN
+ * Anwendungskern, CONFIG_FREERTOS_UNICORE ist fest aktiviert, und
+ * xTaskCreatePinnedToCore ignoriert das xCoreID-Argument STILLSCHWEIGEND
+ * (so dokumentiert in der IDF-FreeRTOS-Referenz für esp32c6). Die Werte
+ * unten bleiben nur, damit derselbe Code auf einem S3 sinnvoll bliebe.
+ * Die Trennung Messen/Senden muss auf dem C6 über Prioritäten und zeitliche
+ * Staffelung gelöst werden — offener Punkt für Schritt 6.
  * ====================================================================== */
-#define LM_CORE_DSP                 1
+#define LM_CORE_DSP                 0
 #define LM_CORE_NET                 0
 #define LM_PRIO_SAMPLER             20
 #define LM_PRIO_TRIGGER             19

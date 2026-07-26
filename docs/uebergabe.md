@@ -1,5 +1,36 @@
 # Projekt-Übergabe: DIY Golf Launch Monitor – Firmware (Phase 1)
 
+> ## ⚠️ Status dieses Dokuments
+>
+> Das ist die **ursprüngliche Projektbeschreibung** (von einer KI verfasst) und
+> damit ein historisches Dokument, **nicht** die geltende Spezifikation.
+>
+> Ein Code-Review am 25.07.2026 hat mehrere Stellen gefunden, an denen diese
+> Beschreibung in sich widersprüchlich war oder physikalisch das Falsche
+> verlangte. Die geltenden Entscheidungen samt Messreihen stehen in
+> **[`entscheidungen.md`](entscheidungen.md)**.
+>
+> Die wichtigsten Abweichungen:
+>
+> | Abschnitt hier | Was jetzt gilt | Warum |
+> |---|---|---|
+> | 4.5 Schläger: „höchster Peak … Median der letzten 3" | quadratische Regression, auf t=0 extrapoliert | in sich widersprüchlich (zwei Schätzer), und beide messen −3 bis −15 % zu langsam, weil der Schlägerkopf beschleunigt (ADR-4) |
+> | 4.6 Ball: „höchster Peak im Fenster" | lineare Regression, auf t=0 extrapoliert | der Ball verzögert im Fenster; gesucht ist die Abfluggeschwindigkeit (ADR-6) |
+> | 3 Peak-Kriterium „≥ 10 dB über Median" | 14 dB **plus** absoluter Energieboden | bei 10 dB passieren 34 % reiner Rauschspektren; rein relativ macht Rundungsrauschen zum Peak (ADR-7, ADR-7b) |
+> | 3 Fensterung nach Frame-Mitte | Frame muss **vollständig** im Fenster liegen | 25,6 ms Frames überlappen die Impact-Grenze und killen gültige Schüsse (ADR-5) |
+> | 4.7 Smash-Plausibilität 1,0–1,6 | 1,05–1,60, dämpft zusätzlich die Confidence | smash == 1,00 ist die Signatur eines Phantom-Schusses (ADR-10, ADR-13) |
+> | 3 Doppler „161 Hz pro m/s" | 160,84 | exakter Wert aus 2·24,125 GHz/c (ADR-27) |
+> | 5 JSON ohne Unsicherheits-Flag | `smash_uncertain` + `reject` gehören hinein | sonst kann ein Konsument eine unplausible Messung nicht erkennen (ADR-13, ADR-28) |
+> | 6 Repo-Struktur | `shot_tuning.h` als einzige Tuning-Quelle, Scratch-basierte APIs | Tuning-Werte waren doppelt gepflegt bzw. unerreichbar; 17 mallocs pro Schuss (ADR-8, ADR-14) |
+> | 2 Hardware „512 KB SRAM" | der S3 Mini hat **auch 2 MB Quad-PSRAM** (ESP32-S3FH4R2) | in Phase 1 nicht aktiviert, aber Reserve (ADR-14) |
+> | — (fehlte) | eigene Partitionstabelle, 240 MHz, `-O2` | sonst bricht der Build in Schritt 6/7 ab bzw. läuft 3–4,5× zu langsam (ADR-25, ADR-26) |
+>
+> Was **unverändert gilt**: Hardware-Auswahl, Pinbelegung, Sampling mit 40 kHz,
+> FFT 1024 mit Hann, die Task-Architektur, die Mock-First-Teststrategie und die
+> Akzeptanzkriterien.
+
+---
+
 Übergabedokument für Claude Code. Ziel: ESP32-S3-Firmware, die aus einem
 CDM324-Doppler-Radar Ballgeschwindigkeit, Schlägergeschwindigkeit und
 Smash-Faktor extrahiert und per Serial/MQTT ausgibt.

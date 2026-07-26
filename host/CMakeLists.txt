@@ -1,10 +1,15 @@
 # Host-Build für die plattformunabhängige DSP-Lib `shotdsp`.
-# KEIN ESP-IDF nötig — reines CMake/CTest, damit die DSP-/Analyse-Logik
-# ohne Hardware auf dem PC kompiliert und getestet werden kann.
+# KEIN ESP-IDF nötig — reines CMake/CTest.
 #
 #   cmake -S host -B build/host
 #   cmake --build build/host
 #   ctest --test-dir build/host --output-on-failure
+#
+# Mit Sanitizern (ASan+UBSan):
+#   cmake -S host -B build/asan -DLM_SANITIZE=ON
+#   cmake --build build/asan && ctest --test-dir build/asan --output-on-failure
+#   Hinweis WSL2: der ASan-Runtime haengt dort gelegentlich (ASLR/Shadow-Memory).
+#   Falls das passiert: `setarch -R ctest --test-dir build/asan`.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 cmake_minimum_required(VERSION 3.16)
@@ -17,11 +22,22 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
-add_compile_options(-Wall -Wextra)
+# -Werror ist hier gratis: der Baum ist unter -pedantic -Wall -Wextra
+# warnungsfrei. Damit bleibt er es auch.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-Wall -Wextra -Werror)
+endif()
 
-# shotdsp-Quellen liegen im (späteren) ESP-IDF-Component-Verzeichnis, werden
-# hier aber als reine C-Bibliothek gegen den Host-Compiler gebaut.
+option(LM_SANITIZE "AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+if(LM_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+# shotdsp-Quellen liegen im ESP-IDF-Component-Verzeichnis, werden hier aber
+# gegen den Host-Compiler gebaut (die Lib ist bewusst IDF-frei).
 set(SHOTDSP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/components/shotdsp)
+set(FIRMWARE_MAIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/main)
 
 add_library(shotdsp STATIC
     ${SHOTDSP_DIR}/spectrogram.c
@@ -30,8 +46,6 @@ add_library(shotdsp STATIC
     ${SHOTDSP_DIR}/confidence.c
 )
 target_include_directories(shotdsp PUBLIC ${SHOTDSP_DIR})
-
-# Mathe-Bibliothek (cosf etc.) auf Unix-Toolchains.
 if(NOT WIN32)
   target_link_libraries(shotdsp PUBLIC m)
 endif()

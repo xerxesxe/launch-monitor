@@ -1,36 +1,58 @@
-# Host-Testsuite (CTest). Stand Schritt 3: alle Tests grün.
-#   test_smoke        Linkbarkeit / Config-Defaults
-#   test_synth        Signalgenerator-Infrastruktur
-#   test_peak         Parabel, Median-Rauschteppich, bandbegrenzte Peak-Suche
-#   test_spectrogram  FFT-Geometrie + Energiekonzentration
-#   test_confidence   Wertebereich, SNR-Monotonie, Plausibilitäts-Gating
-#   test_shot_analyzer Präzision, Smash, Confidence, Edge-Cases
+# Host-Testsuite (CTest). Alle Tests grün.
+#
+#   test_config_bridge   config.h <-> shot_config_defaults() + Geometrie-Invarianten
+#   test_spectrogram     FFT-Geometrie, Energiekonzentration, Fehlerpfade
+#   test_peak            Parabel, Median, Bandgrenzen, absoluter Boden, I/Q
+#   test_confidence      Monotonie je Dimension, Fail-closed, Daempfungen
+#   test_synth           Signalgenerator (ohne DSP-Lib -> keine Zirkularitaet)
+#   test_synth_xcheck    synth.c <-> synth_shot.py samplegenau (braucht python3)
+#   test_shot_analyzer   Kernlogik: Praezision, Schaetzer, Abweisungen, Cosinus
+#   test_smoke           End-to-End-Invarianten der oeffentlichen API
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Signalgenerator für Tests (In-Memory-Synthese synthetischer Schüsse).
+# Signalgenerator für Tests.
 add_library(testsynth STATIC synth.c)
-target_include_directories(testsynth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(testsynth PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR} ${SHOTDSP_DIR})
 if(NOT WIN32)
   target_link_libraries(testsynth PUBLIC m)
 endif()
 
-# Helfer: Test gegen shotdsp (+ optionale Zusatz-Libs) registrieren.
 function(add_shot_test name)
   add_executable(${name} ${name}.c)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(${name} PRIVATE shotdsp ${ARGN})
   add_test(NAME ${name} COMMAND ${name})
+  # Kein Test darf haengen — schuetzt CI und lokale Laeufe.
+  set_tests_properties(${name} PROPERTIES TIMEOUT 120)
 endfunction()
 
-add_shot_test(test_smoke)
-add_shot_test(test_peak)
 add_shot_test(test_spectrogram)
+add_shot_test(test_peak)
 add_shot_test(test_confidence)
 add_shot_test(test_shot_analyzer testsynth)
+add_shot_test(test_smoke testsynth)
 
-# test_synth prüft nur die Test-Infrastruktur, braucht shotdsp nicht.
+# Braucht zusätzlich die Firmware-Sicht (config.h).
+add_shot_test(test_config_bridge)
+target_include_directories(test_config_bridge PRIVATE ${FIRMWARE_MAIN_DIR})
+
+# test_synth prüft nur die Infrastruktur, braucht shotdsp nicht.
 add_executable(test_synth test_synth.c)
-target_include_directories(test_synth PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(test_synth PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${SHOTDSP_DIR})
 target_link_libraries(test_synth PRIVATE testsynth)
 add_test(NAME test_synth COMMAND test_synth)
+set_tests_properties(test_synth PROPERTIES TIMEOUT 120)
+
+# Kreuzcheck ruft python3 mit einem repo-relativen Pfad auf -> aus der
+# Repo-Wurzel ausführen.
+add_executable(test_synth_xcheck test_synth_xcheck.c)
+target_include_directories(test_synth_xcheck PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${SHOTDSP_DIR})
+target_link_libraries(test_synth_xcheck PRIVATE testsynth)
+add_test(NAME test_synth_xcheck
+         COMMAND test_synth_xcheck
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+set_tests_properties(test_synth_xcheck PROPERTIES TIMEOUT 300)

@@ -1,0 +1,707 @@
+# Entscheidungsprotokoll (ADRs)
+
+Jede Abweichung von der ursprünglichen Übergabe (`uebergabe.md`) und jede
+nicht-offensichtliche Design-Entscheidung ist hier festgehalten: **Kontext →
+Entscheidung → Messung → Konsequenz**. Die Codestellen verweisen mit `ADR-n`
+hierher.
+
+Vorgeschichte: Die Übergabe wurde von einer KI verfasst und ist ausdrücklich
+hinterfragbar. Ein Code-Review am **25.07.2026** (drei unabhängige Reviewer plus
+eigene Verifikation) hat mehrere Punkte gefunden, an denen die Spec entweder in
+sich widersprüchlich war oder physikalisch das Falsche verlangte. Die
+Entscheidungen unten sind das Ergebnis; alle Zahlen sind gemessen, nicht
+geschätzt.
+
+**Messumgebung:** Host-Build, gcc `-O2`, synthetische Signale aus
+`host/tests/synth.c`, jeweils über 20–300 Rauschrealisierungen gemittelt.
+Ground Truth ist die Geschwindigkeit **am Impact** (Schläger) bzw. die
+**Abfluggeschwindigkeit** (Ball).
+
+---
+
+## Zusammenfassung der Wirkung
+
+| Kennzahl | vorher | jetzt |
+|---|---|---|
+| Schlägergeschwindigkeit, beschleunigender Schläger | **−14,6 %** | **+0,04 %** |
+| Ballgeschwindigkeit (50 / 70 / 90 m/s) | −1,0 % (Mittelwert statt Abflug) | **+0,03 / +0,05 / +0,07 %** |
+| Phantom-Schuss bei DC-Eingang (MAX9814-Bias) | `valid=1`, conf 0,93 | **`valid=0`** |
+| Phantom-Schuss bei gesättigtem ADC (3,3 V) | `valid=1`, smash 1,00, conf 0,85 | **`valid=0`** |
+| Fehlauslösungen „kein Ball" (300 Seeds) | 1,4 % | **0,00 %** |
+| Confidence-Auflösung | konstant 1,00 über 100× Rauschbereich | **0,98 → 0,03** monoton |
+| Unplausibler Smash (2,50) | conf 1,00 / 1,00 | **0,40 / 0,40**, geflaggt |
+| Reines Rauschen passiert das SNR-Gate | 34 % | **0,005 %** |
+| `malloc` im Messpfad pro Schuss | 17–18 | **0** |
+| FFT-Laufzeit (Host, pro FFT) | 0,083 ms | **0,0084 ms** (10×) |
+| `double`-`sin`/`cos` pro Schuss | 93.184 | **0** (Tabelle) |
+| Mutationsscore der Testsuite | 39 % (18/46) | Lücken geschlossen, s. ADR-29 |
+
+---
+
+## ADR-1 — Twiddle-Tabelle statt `sin`/`cos` pro Butterfly
+
+**Kontext.** `fft_radix2` berechnete die Drehfaktoren im innersten
+Butterfly-Loop neu, in **doppelter Präzision**: 10.240 `double`-Trig-Aufrufe pro
+1024-Punkt-FFT, 93.184 pro Schuss (9 Frames + Hann-Fenster). Der ESP32-S3 hat
+nur eine Single-Precision-FPU und emuliert `double` in Software.
+
+**Entscheidung.** Einmalige `float`-Twiddle-Tabelle (`n/2` komplexe Werte =
+4096 B), gefüllt in `sg_init()`. Für Stufe `len` gilt `W_len^k = W_n^(k·n/len)`,
+also Index `k·(n/len)`. Das Hann-Fenster wird ebenfalls einmalig vorberechnet.
+
+**Messung.** Gegen `numpy.fft.rfft`: maximale relative Abweichung **1,0e-07 =
+−140 dB**, also reine Float-Rundung — mathematisch dieselbe FFT. Laufzeit pro
+FFT auf x86: **0,083 ms → 0,0084 ms (10×)**. Auf dem S3, wo `double` emuliert
+wird, fällt der Faktor deutlich höher aus.
+
+**Konsequenz.** Die Analyse bleibt weit innerhalb der Kopier-Deadline gegen den
+laufenden DMA-Ring (siehe ADR-14). esp-dsp bleibt eine Option, ist aber nicht
+mehr nötig, um überhaupt echtzeitfähig zu sein.
+
+---
+
+## ADR-2 — Hop 256 statt 512
+
+**Kontext.** Bei Hop 512 liegen die Frame-Mitten 12,8 ms auseinander. Im
+Schlägerfenster ergab das nur 4 Stützstellen, im Ballfenster 4–5 — zu wenig für
+eine belastbare Regression.
+
+**Entscheidung.** Hop 256 (75 % Overlap), 6,4 ms Raster.
+
+**Messung.** Schlägerfenster 5 Frames statt 3, Ballfenster 3 vollständig
+enthaltene Frames. Kosten: doppelte FFT-Zahl — durch ADR-1 trotzdem
+Größenordnungen schneller als der Vorstand.
+
+**Konsequenz.** Die quadratische Regression (ADR-4) wird überhaupt möglich
+(braucht ≥ 4 Punkte).
+
+---
+
+## ADR-3 — Fenstergeometrie: PRE/POST 80 ms
+
+**Kontext.** `config.h` hatte `LM_WINDOW_PRE_MS = 60` und
+`LM_CLUB_WIN_START_MS = −60`. Eine Frame-**Mitte** braucht aber
+`fft_size/2` = 12,8 ms Vorlauf. Die früheste erreichbare Mitte lag damit bei
+−47,2 ms, das Fenster war faktisch `[−47,2 … −8,8]` und wurde **stumm
+beschnitten**. Zusätzlich lief `synth_defaults()` mit 80/80 ms, die Firmware
+aber mit 60/76 — die Tests validierten eine Geometrie, die nie geflasht worden
+wäre. Derselbe Schlag kippte allein dadurch von „gültig" zu „unsicher".
+
+**Entscheidung.** PRE = POST = **80 ms**, und `synth_defaults()` liest
+`LM_WINDOW_PRE_MS`/`LM_WINDOW_POST_MS` aus derselben Quelle. Die
+Konsistenzbedingungen sind als Assertions in `test_config_bridge.c`
+festgeschrieben (Fenster mindestens einen Frame breit, PRE/POST deckt die
+Fenstergrenzen, Ring deckt PRE+POST, `LM_SG_MAX_FRAMES` deckt den Ring,
+Fenster überlappen nicht).
+
+**Konsequenz.** 160 ms Analysefenster gegen 204,8 ms Ring → 44,8 ms für die
+Snapshot-Kopie. Tests und Firmware messen dieselbe Geometrie.
+
+---
+
+## ADR-4 — Schläger: quadratische Regression auf t=0 (Spec-Abweichung)
+
+**Kontext.** Die Übergabe forderte in Abschnitt 4.5 *„höchster gültiger Peak im
+Zeitraum [−60 … −5] ms, **Median über die letzten 3 Spektren**"* — das sind zwei
+verschiedene Schätzer in einem Satz. Beide sind physikalisch falsch: der
+Schlägerkopf **beschleunigt** bis zum Impact, also unterschätzt jeder Schätzer,
+der irgendeinen Wert *innerhalb* des Fensters nimmt, die Geschwindigkeit **am**
+Impact. Gesucht ist aber genau die.
+
+**Entscheidung.** Lineare bzw. quadratische Regression über die Frame-Messungen,
+**extrapoliert auf t = 0**. Default für den Schläger ist quadratisch
+(`SHOT_EST_FIT2`), mit automatischem Rückfall auf linear bei < 4 Frames und auf
+den impact-nächsten Frame, wenn auch das nicht geht. Die Fit-Steigung muss im
+plausiblen Beschleunigungsband liegen, sonst greift der Fallback.
+
+**Messung.** Schätzervergleich, Ground Truth 42,0 m/s am Impact:
+
+| Schätzer | linearer Chirp | nichtlineare Beschl. | verrauscht (0,30) |
+|---|---|---|---|
+| Median letzte 3 (Spec) | −4,53 % | −1,47 % | −4,54 % |
+| Maximum im Fenster (Spec) | −3,23 % | −0,89 % | −3,24 % |
+| impact-nächster Frame | −3,23 % | −1,63 % | −3,24 % |
+| lineare Regression | +0,02 % | −2,63 % | +0,02 % |
+| **quadratische Regression** | **+0,04 %** | **+0,10 %** | **+0,01 %** |
+
+Streuung der quadratischen Variante unter Rauschen: σ = 0,39 m/s ≈ 0,9 % —
+unkritisch, weil der systematische Fehler das ist, was gegen eine
+Referenzmessung zählt.
+
+Fensterbreiten-Sweep (Ende fest −3 ms, quadratisch): kürzere Fenster sind
+robuster gegen Krümmung, längere gegen Rauschen. **−55 ms (5 Frames)** ist das
+Optimum.
+
+**Konsequenz.** Der Bias von −14,6 % (Auslieferungsgeometrie) bzw. −5,8 %
+(Testgeometrie) verschwindet auf **+0,04 %**. Das Akzeptanzkriterium ±5 % gegen
+eine Referenz ist damit nicht mehr durch den Algorithmus selbst gefährdet.
+
+---
+
+## ADR-5 — Frames müssen vollständig im Fenster liegen
+
+**Kontext.** Die Fensterprüfung nutzte die Frame-**Mitte**. Ein Frame ist bei
+fft=1024 aber 25,6 ms breit. Ein Frame mit Mitte +9,6 ms („im Ballfenster")
+überdeckt real `[−3,2 … +22,4]` ms und enthält damit Schlägerenergie von **vor**
+dem Impact. Verifiziert: bei schwachem Ball hatte dieses Leck bei 41,93 m/s
+**höheren SNR** als der echte Ball, belegte den Auswahlplatz, fand keine
+Stützung — und riss den gesamten gültigen Schuss mit. Dasselbe Leck erklärte die
+1,4 % Fehlauslösungen im Test „kein Ball".
+
+**Entscheidung.** `f_start >= w0 && f_end <= w1` — der Frame muss vollständig
+hineinpassen. Zusätzlich wird das Club-Suchband bei `club_v_max · Doppler`
+gedeckelt, damit ein leckender Ball nicht als Schläger gemessen werden kann.
+
+**Messung.** Fehlauslösungen „kein Ball": 1,4 % → **0,00 % über 300 Seeds**.
+
+**Konsequenz.** Verstößt nicht gegen die Spec, sondern setzt deren eigene
+Forderung („Auswertung strikt auf das Impact-Fenster begrenzen", Abschnitt 3)
+erst korrekt um.
+
+---
+
+## ADR-6 — Ball: Extrapolation auf t=0, Fenster 45 ms
+
+**Kontext.** Der Ball **verzögert** im Messfenster durch Luftwiderstand: bei
+60 m/s rund 1,0 m/s über 60 ms, bei 90 m/s rund 2,3 m/s. Ein Punktschätzer oder
+Mittelwert liefert damit systematisch weniger als die **Abflug**geschwindigkeit —
+und das ist die Größe, die ein Launch-Monitor berichtet.
+
+**Entscheidung.** Lineare Regression über die Ballframes, extrapoliert auf
+t = 0. Quadratisch bringt hier nichts (die Verzögerung ist über 45 ms nahezu
+linear) und nur Varianz. Fenster `[0 … 45]` ms.
+
+**Messung.** Ball-Fenster-Sweep, Ground Truth 60 m/s: ab 45 ms Fensterende
+**+0,04 %** mit 3 Frames, bei 70 ms +0,03 % mit 7 Frames — kein
+Genauigkeitsgewinn, aber mehr Rechenzeit und bei schwachen Signalen nur noch
+Frames unter der SNR-Schwelle (die Radargleichung lässt die Amplitude mit 1/R²
+fallen, über 45 ms bei 60 m/s sind das −13 dB).
+
+Endergebnis über den Geschwindigkeitsbereich:
+
+| Ball (Wahrheit) | gemessen | Fehler |
+|---|---|---|
+| 50 m/s | 50,02 | +0,03 % |
+| 70 m/s | 70,03 | +0,05 % |
+| 90 m/s | 90,06 | +0,07 % |
+
+**Konsequenz.** Die Verzögerung ist kein Störeffekt mehr, sondern wird als
+Steigung mitgemessen (`ball_slope_ms_per_ms` im Ergebnis, nützlich fürs Tuning).
+
+---
+
+## ADR-7 — SNR-Gate von 10 auf 14 dB
+
+**Kontext.** Der Peak-zu-Median-Abstand ist bei **reinem Rauschen** kein kleiner
+Wert, sondern ein Extremwert über ~450 Bins. Gemessen über 20.000
+Rauschspektren (unabhängig mit `numpy` und über Extremwerttheorie bestätigt):
+Mittel **9,71 dB**, Spannweite 6,99–14,01 dB.
+
+**Messung.** Bei der Spec-Schwelle 10 dB passiert **34 %** aller reinen
+Rauschspektren das Gate. Bei 14 dB nur **0,005 %**. Die Verteilung ist so
+schmal, dass der Fix fast nichts kostet: 4,3 dB Sensitivität, und die
+Geschwindigkeitsgenauigkeit bleibt bis −15 dB Eingangs-SNR bei 0,02 m/s.
+
+**Konsequenz.** Vorher trug das SNR-Gate praktisch nichts zur
+Falsch-Positiv-Unterdrückung bei — die lag allein bei der Konsistenzprüfung.
+Jetzt sind es zwei unabhängige Schichten.
+
+### ADR-7b — Absoluter Energieboden
+
+**Kontext.** Die SNR-Schwelle ist rein **relativ**. In einem signalfreien
+Spektrum ist der Median ≈ 0, und dann wird numerisches **Rundungsrauschen** zu
+einem gültigen Peak. Verifiziert: Median 5,8e-07, höchstes Bin 1,5e-05 → SNR
+28,4 dB → akzeptiert. Ein DC-Eingang von 1,25 V — exakt der dokumentierte
+MAX9814-Arbeitspunkt — erzeugte so einen Phantom-Schuss mit 123,92 m/s und
+Confidence 0,93; ein gesättigter ADC (3,3 V) einen mit smash **exakt 1,00** und
+Confidence 0,85, also über der Akzeptanzschwelle 0,7.
+
+**Entscheidung.** `LM_PEAK_ABS_MIN_MAG = 1e-3` (lineare FFT-Magnitude), geprüft
+**vor** der SNR-Schwelle. Ein Vollaussteuerungs-Ton hat ~256, echte Signale
+liegen weit darüber, Float-Residuen bei ~1e-5.
+
+**Messung.** DC 1,25 V / 3,3 V / 0 V: alle drei jetzt `valid=0`.
+
+---
+
+## ADR-8 — `shot_tuning.h` als einzige Quelle
+
+**Kontext.** 14 Tuning-Werte waren in `config.h` **und** in
+`shot_config_defaults()` dupliziert, ohne dass etwas die Gleichheit erzwang.
+Neun weitere (`SA_*`, `CONF_*`) steckten als `#define` in `.c`-Dateien und waren
+von außen überhaupt nicht erreichbar — darunter `SA_BALL_MIN_CONSIST`, die
+allein über `valid` entscheidet. Der Kommentar „am realen Aufbau nachziehen"
+beschrieb genau den Widerspruch: nachziehen sollte man, erreichbar war es nicht.
+Beim Feld-Tuning — dem expliziten Zweck dieser Werte — wäre das stumm
+auseinandergelaufen: Firmware mit dem neuen, Tests mit dem alten Wert.
+
+**Entscheidung.** `firmware/components/shotdsp/shot_tuning.h` ist die einzige
+Quelle **aller** DSP-Tuning-Werte und gehört zu `shotdsp` (also host-sichtbar).
+`config.h` inkludiert sie und enthält nur noch Hardware und Konnektivität. Alle
+vormals unerreichbaren Konstanten sind in `shot_config_t` bzw. `conf_config_t`
+gehoben. `host/tests/test_config_bridge.c` vergleicht Feld für Feld.
+
+**Konsequenz.** Ein Tuning-Wert lässt sich an genau einer Stelle ändern, und
+die Tests laufen danach gegen die geänderte Konfiguration.
+
+---
+
+## ADR-9 — Plausibilitätsbänder auf realistische Werte
+
+**Kontext.** Die Bänder waren Schläger 10–80 und Ball 10–130 m/s — so weit, dass
+die Prüfung faktisch nie ansprach. 123,92 m/s (446 km/h Ball) galt als
+plausibel, und damit war der Plausibilitäts-Term der Confidence toter Ballast.
+
+**Entscheidung.** Schläger **15–60**, Ball **15–95** m/s. Orientiert an den
+erwarteten Signalbereichen der Spec (Abschnitt 3: 20–55 bzw. 15–90) plus etwas
+Rand. `test_config_bridge.c` prüft zusätzlich, dass `v_max · Doppler` unter
+Nyquist bleibt (kein Aliasing).
+
+---
+
+## ADR-10 — `smash_min > 1,0` und Phantom-Abweisung bei gleichem Bin
+
+**Kontext.** Wenn ein durchlaufender Ton beide Fenster füllt, ist
+Schläger = Ball und damit smash **exakt 1,00** — und das lag im
+Plausibilitätsband `[1,0 … 1,6]`, war also unauffällig. Genau so sah der
+Phantom-Schuss des gesättigten ADC aus.
+
+**Entscheidung.** `LM_SMASH_MIN = 1,05` (ein echter Golfschlag hat immer
+ball > club, typisch 1,2–1,5) plus explizite Abweisung, wenn Schläger- und
+Ball-Peak im **selben Bin** liegen (`SHOT_REJ_PHANTOM_SAME_BIN`).
+
+---
+
+## ADR-11 — Harmonischen-Abweisung
+
+**Kontext.** Der MAX9814 sitzt auf 1,25 V Bias und darf 2 Vpp liefern → Spitzen
+bei 2,25 V. Der S3-ADC ist bei ATTEN_12dB bis ~2900 mV nutzbar, komprimiert aber
+oberhalb ~2500 mV. Kompression erzeugt Harmonische. Ein Schläger bei 42 m/s
+(6755 Hz) bekommt eine 2. Harmonische bei 13.510 Hz = **84 m/s**, mitten im
+Ballband.
+
+**Entscheidung.** Ein Ball-Kandidat bei ~2× Schlägergeschwindigkeit (Toleranz
+2,5 m/s) wird als Harmonische verworfen (`SHOT_REJ_HARMONIC`), abschaltbar über
+`harmonic_reject`.
+
+**Praktisch relevant** ist das vor allem, wenn die Grundwelle **unter** der
+Ball-Untergrenze liegt und nur die Harmonische darüber — also beim Putt/Chip
+mit übersteuertem Verstärker. Genau diese Konstellation testet
+`test_shot_analyzer.c` (Schläger 14 m/s → 2252 Hz unter 2500 Hz, h2 bei 28 m/s
+→ 4503 Hz darüber). Ohne Abweisung wird daraus ein „Ball mit 28 m/s" und
+smash exakt 2,0; mit Abweisung `valid=0`. Liegt die Grundwelle im Ballband,
+greift stattdessen ADR-10.
+
+**Nebenwirkung, bewusst akzeptiert.** Ein echter Schlag mit smash ≈ 2,0 wäre
+physikalisch unmöglich (COR-Grenze ~1,5), das Kriterium kann also keinen
+gültigen Schuss verwerfen.
+
+---
+
+## ADR-12 — Confidence auf die tatsächliche dB-Skala kalibriert
+
+**Kontext.** `peak.snr_db` ist Peak-zu-Median **im Spektrum** und enthält damit
+einen konstanten FFT-Prozessgewinn. Gemessen über vier Dekaden Rauschpegel:
+**+26,5 dB**, sehr konstant. Die alten Grenzen 6/30 dB lagen komplett darunter →
+die Confidence war für **jeden** Eingangs-SNR ≥ +3 dB exakt 1,000. Ein
+Qualitätssignal, das über einen 100×-Rauschbereich konstant „maximal sicher"
+meldet, ist wertlos — und das Akzeptanzkriterium filtert darauf.
+
+**Entscheidung.** Grenzen auf die gemessene Skala: **18 / 45 dB**, konfigurierbar
+über `conf_config_t`.
+
+**Messung.**
+
+| Rausch-RMS | vorher | jetzt (`conf_ball`) |
+|---|---|---|
+| 0,02 | 1,00 | **0,98** |
+| 0,05 | 1,00 | **0,69** |
+| 0,10 | 1,00 | **0,47** |
+| 0,20 | 1,00 | **0,25** |
+| 0,40 | 1,00 | **0,03** |
+| 0,80 | 1,00 | verworfen |
+
+**Konsequenz.** Die Schwelle 0,7 aus dem Akzeptanzkriterium trennt jetzt
+sinnvoll zwischen einem guten und einem marginalen Schuss.
+
+---
+
+## ADR-13 — Unplausibler Smash dämpft beide Metriken
+
+**Kontext.** Spec 4.8 nennt Plausibilität als Confidence-Beitrag, Spec 4.7
+verlangt eine „unsicher"-Flagge bei Smash außerhalb 1,0–1,6. Umgesetzt war nur
+die Flagge — und das dokumentierte JSON (Spec Abschnitt 5) hat **kein Feld**
+dafür. Ein Konsument, der wie im Akzeptanzkriterium auf `confidence > 0,7`
+filtert, hätte einen Schuss mit smash 2,50 bei Confidence 1,00/1,00 akzeptiert.
+
+**Entscheidung.** Bei unplausiblem Smash ist mindestens eine der beiden
+Messungen falsch, also dämpft es **beide** Confidences (Faktor 0,40).
+Zusätzlich wandern `smash_uncertain` und `reject` in die JSON-Ausgabe
+(Schritt 4).
+
+**Messung.** smash 2,50: conf 1,00/1,00 → **0,40/0,40**, Flagge gesetzt.
+
+---
+
+## ADR-14 — Allokationsfreier Messpfad
+
+**Kontext.** Gemessen **17–18 `malloc`** pro Schuss-Auswertung, davon einer pro
+Frame (2052 B im `peak_noise_floor`), Spitzenbedarf 30,0 KiB gleichzeitig. Die
+Allokationsreihenfolge war lehrbuchmäßig fragmentierend: ein langlebiger
+18-KiB-Block, darüber drei kurzlebige 4-KiB-Blöcke, danach Churn im
+entstehenden Loch — pro Schuss. Bei 100 Schlägen pro Session, verschachtelt mit
+den dynamischen WLAN-Puffern, ist das Sägezahn-Fragmentierung. Der Ausfallmodus
+war bösartig: `malloc` scheitert → `valid = 0` → **der Schlag ist weg, ohne Log,
+ohne Zähler**.
+
+**Entscheidung.** Alle Arbeitspuffer stellt der Aufrufer über `sg_scratch_t` /
+`shot_scratch_t` bereit; die Makros `SG_SCRATCH_DEFINE` /
+`SHOT_SCRATCH_DEFINE` deklarieren sie statisch. `sg_init()` füllt Fenster und
+Twiddles einmalig. `peak_noise_floor()` bekommt einen Scratch-Zeiger.
+`sg_compute()` deckelt zusätzlich die Framezahl (`max_frames`) statt bei einem
+zu großen Puffer in einen OOM zu laufen.
+
+**Messung.** `malloc` im Messpfad: **0**. Statischer Bedarf ~80 KiB gegen
+137–243 KiB freien Heap (gerechnet für WLAN + MQTT + NimBLE).
+
+**Konsequenz.** Der Messpfad kann nicht mehr an Speicher scheitern, die Latenz
+ist deterministisch, und dieselbe Signaturänderung liefert die Naht für
+ADR-15/ADR-16.
+
+---
+
+## ADR-15 — FFT-Backend-Naht (und eine korrigierte Falschaussage)
+
+**Kontext.** Der Kommentar in `shotdsp/CMakeLists.txt` behauptete, die
+Backend-Abstraktion werde „in Schritt 3 eingezogen". Schritt 3 war abgeschlossen
+und die Abstraktion **existierte nicht** — `fft_radix2` war eine `static`
+Funktion, direkt aufgerufen. Der Kommentar hätte beim Bring-up gelesen und
+geglaubt werden.
+
+**Entscheidung.** `sg_fft_forward()` ist die einzige Transformationsstelle, das
+Datenlayout ist **interleaved complex** (`re,im,re,im,…`) — genau das, was
+`dsps_fft2r_fc32` erwartet. Der Umstieg betrifft diese Funktion plus `sg_init()`
+(esp-dsp braucht `dsps_fft2r_init_fc32`), aktiviert per `-DSG_BACKEND_ESPDSP`,
+Referenz-FFT bleibt als Fallback. Zusätzlich nötig:
+`firmware/main/idf_component.yml` mit `espressif/esp-dsp` (Managed Component,
+kein IDF-Kernbestandteil). `REQUIRES esp-dsp` in `shotdsp/CMakeLists.txt` wäre
+**falsch** — das würde den Host-Build brechen.
+
+**Konsequenz.** Nach ADR-1 ist esp-dsp kein Muss mehr. Die Naht ist da, falls
+die Hardware-Messung sie doch verlangt.
+
+---
+
+## ADR-16 — I/Q-Vorbereitung (K-LC2-Upgrade)
+
+**Kontext.** Die Spec versprach, eine komplexe I/Q-Variante sei „ohne Änderung
+der Downstream-Analyse" ergänzbar. Das konnte nicht funktionieren:
+`sg_spectrogram_t` **leitete** `fft_size` aus `n_bins` ab (`(n_bins−1)·2`) — nur
+für einseitige reelle Spektren richtig; bei zweiseitigem I/Q wären die
+Frequenzen um Faktor ~2 falsch gewesen, still und ohne Fehler. `peak_find`
+iterierte über Bin-Indizes mit der Annahme „Bin 0 = DC, monoton steigend", und
+die Bandgrenzen waren vorzeichenlos — der ganze Sinn von I/Q ist aber die
+**vorzeichenbehaftete** Trennung „zum Radar hin" (Rückschwung) von „vom Radar
+weg" (Ball).
+
+**Entscheidung.** `sg_spectrogram_t` trägt `fft_size` und `two_sided`
+**explizit**. `sg_bin_hz` und `peak_bin_hz` liefern bei `two_sided`
+vorzeichenbehaftete Frequenzen. `peak_find` prüft das Band über **Frequenzen**,
+nicht über Bin-Indizes — dieselbe Schleife funktioniert damit für beide
+Varianten. `test_peak.c` testet das heute schon mit einem synthetischen
+zweiseitigen Spektrum (negativer Peak wird im positiven Band **nicht** gefunden,
+im negativen schon).
+
+**Konsequenz.** Ein I/Q-Upgrade braucht eine zusätzliche `sg_compute`-Variante
+und signierte Bandgrenzen in der Konfiguration — aber keine Änderung an der
+Peak-Suche oder der Analyse-Logik. Nebeneffekt: die stille Fehlberechnung im
+heutigen reellen Fall ist mit beseitigt.
+
+---
+
+## ADR-17 — Eine Quelle für die Zeit-Frequenz-Abbildung
+
+**Kontext.** `sg_frame_time_ms()` existierte, wurde aber nirgends aufgerufen;
+`shot_analyzer.c` rechnete die Frame-Mitte selbst nach und leitete `bin_hz`
+ebenfalls selbst her. Zwei parallele Wahrheiten mit unterschiedlichen Quellen
+(`sg->hop` vs. `cfg->fft_hop`).
+
+**Entscheidung.** `sg_frame_time_ms()` / `sg_frame_start_ms()` sind die einzige
+Zeitabbildung, `sg_bin_hz()` / `peak_bin_hz()` die einzige Frequenzabbildung.
+`shot_analyze` benutzt sie.
+
+---
+
+## ADR-18 — `peak_noise_floor` propagiert Fehler statt fail-open
+
+**Kontext.** Bei `malloc`-Fehler gab die Funktion `0.0f` zurück — nicht
+unterscheidbar von einem legitimen Ergebnis. `peak_find` deutete die 0 zu
+`1e-9` um, das SNR wurde astronomisch (bewiesen: 221 dB), **jeder** Peak
+gültig, Confidence 1,0. Aus „kein Speicher" wurde „perfekte Messung mit
+maximaler Sicherheit" — der schlechteste denkbare Ausfallmodus für ein
+Messgerät.
+
+**Entscheidung.** Signatur `int peak_noise_floor(spec, n, scratch, float *out)`
+— Rückgabewert ist der Fehlerkanal, Ergebnis geht über den Zeiger. `peak_find`
+propagiert den Fehler. Mit ADR-14 gibt es hier ohnehin kein `malloc` mehr; die
+Signatur macht den Fehlerfall aber auch strukturell unmöglich zu übersehen.
+
+**Nebeneffekt.** `qsort` mit Funktionszeiger-Komparator (O(n log n), ~4600
+indirekte Aufrufe pro Frame) ist durch **Quickselect** ersetzt (O(n) im Mittel,
+inline vergleichbar) — auf dem Xtensa spürbar, weil das pro Frame läuft.
+
+---
+
+## ADR-19 — Confidence ist fail-closed
+
+**Kontext.** Bei `n_expected <= 0` blieb die Konsistenz auf 1,0 stehen, also
+**volle Gutschrift genau dann, wenn wir nichts wissen**. NaN im SNR propagierte
+nach außen.
+
+**Entscheidung.** `n_expected <= 0` → Confidence 0. NaN → 0. `snr_lo >= snr_hi`
+(Fehlkonfiguration) → 0. Alles über `clamp01`, das NaN abfängt.
+
+---
+
+## ADR-20 — Cosinus-Korrektur begrenzt und mit Fehlerkanal
+
+**Kontext.** Die alte Funktion hatte keine Verstärkungsgrenze und einen stillen
+Fallback: 89,9° ergab aus 60 m/s **34.380 m/s**, und ab 90° gab sie den
+**unkorrigierten** Wert zurück — nicht unterscheidbar von „Korrektur
+angewendet". In Phase 3 kommt der Winkel aus der iPhone-Kamera; ein
+Ausreißer hätte wortlos Müll oder ungekennzeichnet Unkorrigiertes erzeugt.
+
+**Entscheidung.** `int shot_cosine_correct(radial, angle, max_factor, float *out)`
+— Korrekturfaktor auf `max_factor` begrenzt (Default 1,5, entspricht |Winkel|
+≤ 48,2°), Rückgabe < 0 wenn überschritten; `*out` enthält dann den
+unkorrigierten Radialwert. Der Aufrufer entscheidet, ob er den Schuss verwirft
+oder als unkorrigiert markiert.
+
+---
+
+## ADR-21 — C↔Python-Kreuzcheck als Test
+
+**Kontext.** `synth.c` und `synth_shot.py` behaupteten beide, dasselbe
+Signalmodell abzubilden — abgesichert war das durch **nichts**. Der
+Python-Generator liefert die Plot-Daten und (Schritt 4) die eingebettete
+`MOCK_ADC`-Testsequenz; ein Drift hätte bedeutet, dass die Firmware gegen ein
+anderes Signal getestet wird als die Host-Suite.
+
+**Entscheidung.** `test_synth_xcheck.c` ruft den Python-Generator mit explizit
+gesetzten Parametern auf und vergleicht **sampleweise**. Der xorshift32-RNG ist
+in beiden identisch, also müssen auch Rauschen und Knack übereinstimmen. Fehlt
+`python3`, meldet der Test „SKIP" statt die Suite an einer Umgebungsfrage
+scheitern zu lassen.
+
+**Messung.** max |C − Python| = **2,6e-05** bei RMS-Übereinstimmung auf 6
+Stellen. Das ist Float-(C)-gegen-Double-(Python)-Parameterdarstellung im
+Phasenakkumulator; Toleranz 1e-4. Eine echte Modellabweichung liegt bei ≥ 1e-2.
+
+---
+
+## ADR-22 — Generator-Physik und getrennte RNG-Ströme
+
+**Kontext.** Vier Punkte machten die Tests systematisch zu leicht:
+
+1. Der Ball war ein **perfekt stationärer** Ton. Real verzögert er um 1,0 m/s
+   (60 m/s) bis 2,3 m/s (90 m/s) über 60 ms — genau an bzw. über der
+   Konsistenzschwelle. Die Prüfung stand damit nie unter Druck.
+2. Der Amplitudenabfall `exp(−t/40 ms)` war gegenüber der Radargleichung
+   (∝ 1/R²) um **Faktor 4,7** zu langsam.
+3. Knack und Rauschen zogen aus **demselben** RNG-Strom, gegated per
+   `impact_amp != 0`. Ändern der Knack-Amplitude verschob das gesamte Rauschen
+   (gemessen: 100 % der Samples ab +10 ms unterschiedlich).
+4. Der zweite Ball-Ton fiel **nicht** ab, der erste schon — ein unfair
+   adversarialer Distraktor.
+
+**Entscheidung.** Ballverzögerung als Parameter mit physikalischer Herleitung
+(`synth_ball_decel()`: Cd 0,25, d 42,7 mm, m 45,93 g, ρ 1,225), 1/R²-Abfall mit
+Radarabstand `ball_r0_m` (Default 2,0 m), getrennte Seeds (`seed`,
+`seed_impact`) mit **unbedingtem** `urand()`-Aufruf, Distraktor mit gleichem
+Abfall. Zusätzlich: `club_curv` (nichtlineare Beschleunigung, treibt ADR-4),
+`club_follow_ms` (Durchschwung — ohne den ist die Harmonische aus ADR-11
+überhaupt nicht testbar) und `club_h2_amp` (Harmonische). Die Momentanfrequenz
+läuft jetzt über **Phasenakkumulation**, damit beliebige
+Geschwindigkeitsprofile darstellbar sind.
+
+**Konsequenz.** `LM_SPEED_TOL_MS` musste von 1,0 auf **3,0** m/s, weil ein
+realer Ball die alte Toleranz überschritten hätte — die Regression prüft
+ohnehin gegen die Fit-Kurve statt gegen einen Einzelwert.
+
+---
+
+## ADR-23 — Fit-Güte residuenbasiert, nicht R²
+
+**Kontext.** R² als Gütemaß ist hier untauglich: bei **konstanter**
+Geschwindigkeit gibt es keine Varianz zu erklären, R² geht gegen 0, obwohl der
+Fit perfekt ist. Gemessen: R² = 0,58 für einen konstanten Schläger — was die
+Confidence unnötig drückte.
+
+**Entscheidung.** `fit_quality = 1 − rms_residual / speed_tol`, geklemmt auf
+[0,1]. Skalengerecht (m/s gegen m/s) und unabhängig davon, ob die Wahrheit
+konstant oder geneigt ist.
+
+---
+
+## ADR-24 — Robuster Fit mit Ausreißer-Trimmung und SNR-Gewichtung
+
+**Kontext.** Eine gewöhnliche Regression über **alle** Frames zieht bei einem
+konkurrierenden Ziel (zweiter Ball, Körperecho, leckender Schläger) in die
+falsche Richtung. Verifiziert: mit einem 45-m/s-Distraktor meldete der
+ungeschützte Fit 45,01 statt 60,00 m/s.
+
+**Entscheidung.** Gewichtete Regression (Gewicht = Peak-SNR, SNR-starke Frames
+zählen mehr) mit iterativer Trimmung: der Punkt mit dem größten Residuum fällt
+heraus, solange es > 2·`speed_tol` ist und genug Punkte bleiben. Die
+**Konsistenz** wird danach gegen **alle** Frames gezählt, auch die getrimmten —
+sonst würde Trimmen die Konsistenz künstlich schönen.
+
+---
+
+## ADR-25 — Eigene Partitionstabelle (Bring-up-Blocker)
+
+**Kontext.** Der IDF-Default `partitions_singleapp.csv` gibt der App **1 MB**
+und skaliert **nicht** mit der Flash-Größe — von 4 MB wären knapp 3 MB
+ungenutzt geblieben. Schon ein reiner BLE-GATT-Server sprengt 1 MB regelmäßig;
+mit WLAN + lwIP + mbedTLS + MQTT (Schritt 6) und BLE (Schritt 7) ist es
+aussichtslos. Der Build wäre erst in Schritt 6/7 mit „app partition is too small
+for binary" abgebrochen.
+
+**Entscheidung.** `firmware/partitions.csv` mit **2,5 MB** App-Partition (kein
+OTA, das Gerät wird per USB geflasht) plus 1,4 MB SPIFFS für Debug-Dumps.
+
+---
+
+## ADR-26 — Takt und Optimierung (Bring-up-Blocker)
+
+**Kontext.** Der IDF-Default für Target `esp32s3` ist **160 MHz**, nicht 240
+(`components/esp_system/port/soc/esp32s3/Kconfig.cpu`). Alle Laufzeitbudgets
+dieses Projekts gehen von 240 MHz aus — ein stiller Faktor 1,5. Besonders
+tückisch, weil Arduino/PlatformIO für dieses Board 240 MHz setzen. Dazu ist die
+Compiler-Default-Stufe `-Og`, für Float-DSP in engen Schleifen typisch weitere
+2–3×.
+
+**Entscheidung.** `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y` und
+`CONFIG_COMPILER_OPTIMIZATION_PERF=y` in `sdkconfig.defaults`. Zusätzlich
+`CONFIG_FREERTOS_HZ=1000` (Default 100 Hz = 10 ms Tick ist für den Trigger zu
+grob) und statische WLAN-TX-Puffer gegen Heap-Churn.
+
+---
+
+## ADR-27 — Doppler-Konstante 160,84 statt 161
+
+**Kontext.** Die Spec nennt 161 Hz pro m/s. Exakt ist
+`2 · 24,125 GHz / c = 160,84`.
+
+**Entscheidung.** Mit dem exakten Wert rechnen. Der Unterschied ist 0,1 % —
+gegenüber dem Akzeptanzkriterium ±5 % irrelevant, aber es kostet nichts und
+vermeidet einen vermeidbaren systematischen Fehler. Der reale Radar-Oszillator
+hat ohnehin Toleranz; `LM_DOPPLER_HZ_PER_MPS` ist deshalb kalibrierbar.
+
+---
+
+## ADR-28 — Verwerfungsgründe als Enum mit Klartext
+
+**Kontext.** Die Spec kennt nur „Event verwerfen, zählen". Am Abschlagplatz ist
+das nutzlos: man will wissen **warum**.
+
+**Entscheidung.** `shot_reject_t` mit `shot_reject_str()`:
+`no_ball_peak`, `ball_inconsistent`, `harmonic`, `phantom_same_bin`,
+`spectrogram`, `bad_args`. Wandert in die Serial-/MQTT-Diagnose (Schritt 4/6).
+Dazu Diagnosefelder im Ergebnis: Framezahlen, SNRs, Fit-Steigungen und
+Fit-Güten — genau die Größen, mit denen sich `TUNING`-Werte am realen Aufbau
+nachziehen lassen.
+
+Ebenfalls neu: `valid` bedeutet jetzt „Ballgeschwindigkeit gemessen" und
+`has_club` „Schlägergeschwindigkeit gemessen". Die Ballgeschwindigkeit ist die
+primäre Größe eines Launch-Monitors und bleibt auch ohne Schlägermessung
+brauchbar; Smash braucht beide.
+
+---
+
+## ADR-29 — Testsuite: von Dokumentation zu Beweis
+
+**Kontext.** Ein Mutationstest (46 gezielte Änderungen) ergab einen Score von
+**39 %** — 28 Mutationen blieben unentdeckt, darunter *jede* Mutation der
+Schläger-Aggregation, der Cosinus-Korrektur und des Plausibilitätsbandes. Die
+Suite war grün, bewachte aber die Kernpunkte nicht. Konkrete Ursachen:
+
+- **Toleranz ±0,3 m/s war 60× zu weit.** Die Bin-Breite ist 0,243 m/s; ±0,3
+  entspricht 1,24 Bins. Selbst mit abgeschalteter Sub-Bin-Interpolation
+  (Fehler 0,118 m/s) bestand der Test. → jetzt **±0,05 m/s**.
+- **Der einzige Chirp-Test hatte ein 19 m/s breites Band** `[25, 44]` und
+  verdeckte damit den −5,8 %-Bias. → jetzt ±2 %.
+- **Alle Präzisionstests liefen mit konstanter Schlägergeschwindigkeit**, wo
+  Median, Mittel und Maximum identisch sind. → jetzt zusätzlich Chirp und
+  nichtlineares Profil.
+- **Ein einziger RNG-Seed für die gesamte Suite.** Der Test „kein Ball" war
+  dadurch zu 1,4 % flaky (27 von 2000 Seeds lieferten einen Phantom-Ball) und
+  verdeckte gleichzeitig den echten Fehler aus ADR-5. → jetzt 12–300 Seeds pro
+  statistischem Fall.
+- **Der Confidence-Test belohnte Totalausfall:** er prüfte `rlo.valid` nicht,
+  und bei Fehlschlag ist `conf_ball = 0` — was die Assertion *leichter*
+  erfüllte. → jetzt wird `valid` geprüft und über 5 SNR-Stufen auf Monotonie
+  **und** Auflösung getestet.
+- **Edge-Case „schwaches Signal" (Spec 7.1) fehlte ganz.** → jetzt vorhanden,
+  plus ein Fall **unter** der Detektionsgrenze, der verworfen werden **muss**.
+- **`test_smoke` spiegelte nur Konstanten** (tautologisch). → jetzt
+  End-to-End-Invarianten (u. a. `smash == ball/club`), Konstanten-Spiegelung
+  macht `test_config_bridge`.
+
+Neu abgedeckt: Cosinus mit 0/30/−30/60/89,9/90/120°, Parabel-Clamping,
+`sg_compute`-Fehlerpfade, `smash_uncertain` in beide Richtungen, absoluter
+Energieboden, I/Q-Bandprüfung, Fail-closed-Pfade, Generator-Physik
+(Verzögerung, Abfall, Brumm, Knack, Chirp an zwei Zeitpunkten, RNG-Trennung),
+Reproduzierbarkeit.
+
+**Zusätzlich:** `-Werror` ist eingeschaltet (der Baum ist unter
+`-pedantic -Wall -Wextra` warnungsfrei, kostet also nichts), CTest-Timeouts von
+120 s und eine `LM_SANITIZE=ON`-Option. ASan+UBSan laufen über alle Tests
+**clean**.
+
+> Umgebungshinweis WSL2: Der ASan-Runtime hängt dort in 15–40 % der Läufe
+> (bekanntes ASLR/Shadow-Memory-Problem, kein Codefehler). Mit `setarch -R`
+> sind es 0/15 Hänger.
+
+---
+
+## ADR-30 — Lizenz-Provenienz korrigiert
+
+**Kontext.** `confidence.c/.h` behaupteten „Muster von OpenFlight übernommen".
+Tatsächlich wurde **kein OpenFlight-Code gelesen** — die Umsetzung folgte
+ausschließlich der Beschreibung in der Übergabe. Eine erfundene Ableitung ist
+für die AGPL-Provenienz nachteilig und einfach falsch dokumentiert.
+
+**Entscheidung.** Kommentare auf „nach der Beschreibung in `uebergabe.md`"
+korrigiert. Die AGPL-3.0 bleibt — als bewusste Vorsichtsentscheidung, weil
+OpenFlight als konzeptionelle Vorlage diente (Parameter, Trennlogik) und das
+Projekt bei Veröffentlichung ohnehin unter AGPL stehen soll. `NOTICE`
+dokumentiert das.
+
+---
+
+## Offene Punkte für die Hardware-Phase
+
+Diese Entscheidungen sind gegen **synthetische** Signale validiert. Was die
+Messreihen ausdrücklich **nicht** beweisen:
+
+1. **Zirkularität.** Die Genauigkeitszahlen sind gegen dasselbe Signalmodell
+   gemessen, das der Analyzer annimmt. Ein echtes Radar-Echo hat
+   Mehrwegeausbreitung, Speckle, Körperechos und Trigger-Jitter. Das
+   ±5-%-Kriterium gegen einen Range-Monitor ist unberührt und muss am Netz
+   gemessen werden.
+2. **Trigger-Jitter.** Alle Fenster sind relativ zum *exakten* Impact-Index
+   gerechnet. Das I2S-Mikrofon liefert den Impact mit Latenz und Jitter; ein
+   Versatz von wenigen ms verschiebt die Fenster. Nach dem Bring-up ist zu
+   messen, wie viel Jitter entsteht, und ob die Fenster Rand brauchen.
+3. **Der reale Chirp.** `club_curv` ist eine plausible Annahme, kein
+   gemessenes Profil. Sobald echte Schläge aufgezeichnet sind, sollte das
+   Profil verifiziert und ADR-4 gegengeprüft werden (`--profile` in
+   `plot_spectrogram.py` liefert genau diese Kurve).
+4. **`LM_PEAK_ABS_MIN_MAG`** ist gegen Float-Residuen dimensioniert, nicht
+   gegen den realen ADC-Rauschteppich. Am Aufbau nachziehen.
+5. **Laufzeit auf dem S3** ist gerechnet, nicht gemessen. Der Boot-Banner in
+   `app_main.c` ist genau dafür vorgesehen (`esp_timer` um `shot_analyze()`,
+   `largest_free_block` über viele Schläge).
+6. **Board-Variante.** Bei einem S3 Mini **Pro** kollidiert GPIO7 mit dem
+   WS2812-VDD-Gate. Vor dem Löten prüfen.

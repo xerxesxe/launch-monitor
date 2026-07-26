@@ -1,9 +1,9 @@
 /*
- * test_spectrogram.c — Unit-Tests für sg_compute (Übergabe Abschnitt 3).
+ * test_spectrogram.c — Unit-Tests für sg_init / sg_compute.
  *
- * Bleibt RED bis Schritt 3 (spectrogram.c ist Stub). Definiert:
- *  - korrekte Geometrie (n_bins, n_frames)
- *  - Energiekonzentration eines reinen Tons im erwarteten Bin
+ * Prüft Geometrie, Energiekonzentration, Zeit-/Frequenzabbildung, die
+ * allokationsfreie Scratch-API und die Fehlerpfade (die vorher ungetestet
+ * waren und deren Guards eine Mutation überlebt hätten).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -13,9 +13,11 @@
 #include <math.h>
 #include <stdlib.h>
 
-#ifndef TPI
-#define TPI 6.283185307179586
-#endif
+#define FFT     1024
+#define FRAMES  32
+#define TPI     6.283185307179586
+
+SG_SCRATCH_DEFINE(scr, FFT, FRAMES);
 
 int main(void)
 {
@@ -25,31 +27,100 @@ int main(void)
     const size_t n = 4096;
 
     float *sig = (float *)malloc(n * sizeof(float));
+    T_CHECK(sig != NULL, "Testpuffer alloziert");
+    if (!sig) T_END("test_spectrogram");
     for (size_t i = 0; i < n; ++i)
         sig[i] = (float)sin(TPI * f_tone * (double)i / fs);
 
-    sg_params_t p = { .fft_size = 1024, .hop = 512, .sample_rate_hz = 40000.0f };
+    sg_params_t p = { FFT, 512, 40000.0f };
     sg_spectrogram_t sg;
-    int rc = sg_compute(sig, n, &p, &sg);
 
+    /* --- sg_compute ohne sg_init muss scheitern (ADR-14) --- */
+    T_CHECK(sg_compute(sig, n, &p, &scr, &sg) != 0, "ohne sg_init -> Fehler");
+
+    T_CHECK(sg_init(&scr) == 0, "sg_init erfolgreich");
+
+    /* --- Normalfall --- */
+    int rc = sg_compute(sig, n, &p, &scr, &sg);
     T_CHECK(rc == 0, "sg_compute erfolgreich");
     T_CHECK(sg.n_bins == 513, "n_bins = fft/2 + 1");
-    /* n_frames = floor((n - fft)/hop) + 1 = (4096-1024)/512 + 1 = 7 */
-    T_CHECK(sg.n_frames == 7, "n_frames = 7");
+    T_CHECK(sg.n_frames == 7, "n_frames = (4096-1024)/512+1 = 7");
+    T_CHECK(sg.fft_size == FFT, "fft_size explizit getragen");
+    T_CHECK(sg.two_sided == 0, "reelle FFT -> two_sided = 0");
+    T_CHECK(sg.mag != NULL, "mag zeigt in den Scratch");
+    T_CHECK(sg_frame_count(n, FFT, 512) == 7, "sg_frame_count konsistent");
 
-    if (rc == 0 && sg.n_frames > 0) {
-        int frame = sg.n_frames / 2;      /* stationärer Ton -> mittlerer Frame */
+    if (rc == 0) {
+        int frame = sg.n_frames / 2;
         int peak_bin = 0; float peak_mag = -1.0f;
         for (int b = 0; b < sg.n_bins; ++b) {
             float m = sg_mag_at(&sg, frame, b);
             if (m > peak_mag) { peak_mag = m; peak_bin = b; }
         }
-        int expect_bin = (int)lround(f_tone / (fs / 1024.0)); /* ~247 */
-        T_CHECK(abs(peak_bin - expect_bin) <= 2, "Peak-Bin ~ Tonfrequenz");
-        T_NEAR(sg_bin_hz(&sg, peak_bin), f_tone, 60.0, "bin_hz am Peak ~ 9660 Hz");
+        int expect_bin = (int)lround(f_tone / (fs / FFT));   /* ~247 */
+        T_CHECK(abs(peak_bin - expect_bin) <= 1, "Peak-Bin trifft die Tonfrequenz");
+        T_NEAR(sg_bin_hz(&sg, peak_bin), f_tone, 40.0, "bin_hz am Peak ~ 9660 Hz");
+
+        /* Energiekonzentration: der Peak muss den Median klar dominieren.
+         * Das fängt ein vertauschtes/fehlendes Fenster, was eine reine
+         * Bin-Positionsprüfung nicht tut. */
+        float sum = 0.0f;
+        for (int b = 0; b < sg.n_bins; ++b) sum += sg_mag_at(&sg, frame, b);
+        T_CHECK(peak_mag > 0.25f * sum, "Peak traegt >25% der Spektralsumme");
+
+        /* Hann-Fenster: Nachbarbins ~ halbe Peak-Amplitude, weiter weg
+         * praktisch nichts. Ein Rechteckfenster hat deutlich breitere
+         * Leckage -> diese Assertion trennt die beiden. */
+        float far = 0.0f;
+        for (int b = 0; b < sg.n_bins; ++b)
+            if (abs(b - peak_bin) > 3 && sg_mag_at(&sg, frame, b) > far)
+                far = sg_mag_at(&sg, frame, b);
+        T_CHECK(far < 0.02f * peak_mag, "Hann: Fernleckage < 2% (Rechteck waere hoeher)");
+
+        /* Zeitabbildung — einzige Quelle (ADR-17) */
+        T_NEAR(sg_frame_start_ms(&sg, 0), 0.0, 1e-4, "Frame 0 startet bei 0 ms");
+        T_NEAR(sg_frame_time_ms(&sg, 0), 12.8, 1e-3, "Frame 0 Mitte bei 12,8 ms");
+        T_NEAR(sg_frame_start_ms(&sg, 1), 12.8, 1e-3, "Frame 1 startet bei 12,8 ms");
+        T_NEAR(sg_frame_time_ms(&sg, 1) - sg_frame_time_ms(&sg, 0), 12.8, 1e-3,
+               "Frame-Abstand = hop");
+        T_NEAR(sg_frame(&sg, 2)[10], sg_mag_at(&sg, 2, 10), 0.0, "sg_frame == sg_mag_at");
     }
 
-    sg_free(&sg);
+    /* --- Fehlerpfade (vorher ungetestet) --- */
+    { sg_params_t q = p; q.fft_size = 1000;
+      T_CHECK(sg_compute(sig, n, &q, &scr, &sg) != 0, "fft_size keine 2^n -> Fehler"); }
+    { sg_params_t q = p; q.hop = 0;
+      T_CHECK(sg_compute(sig, n, &q, &scr, &sg) != 0, "hop = 0 -> Fehler"); }
+    { sg_params_t q = p; q.sample_rate_hz = 0.0f;
+      T_CHECK(sg_compute(sig, n, &q, &scr, &sg) != 0, "sample_rate 0 -> Fehler"); }
+    { sg_params_t q = p; q.fft_size = 512;   /* != scratch.fft_size */
+      T_CHECK(sg_compute(sig, n, &q, &scr, &sg) != 0, "Scratch-Mismatch -> Fehler"); }
+    T_CHECK(sg_compute(sig, 100, &p, &scr, &sg) != 0, "n < fft_size -> Fehler");
+    T_CHECK(sg_compute(NULL, n, &p, &scr, &sg) != 0, "samples NULL -> Fehler");
+    T_CHECK(sg_compute(sig, n, &p, NULL, &sg) != 0, "scratch NULL -> Fehler");
+
+    /* Frame-Deckel statt Heap-Explosion: 32 Frames Scratch, 40 angefordert. */
+    {
+        size_t big = (size_t)FFT + 40u * 512u;
+        float *b = (float *)calloc(big, sizeof(float));
+        T_CHECK(b != NULL, "grosser Puffer alloziert");
+        if (b) {
+            T_CHECK(sg_frame_count(big, FFT, 512) > FRAMES, "Testfall uebersteigt max_frames");
+            T_CHECK(sg_compute(b, big, &p, &scr, &sg) != 0,
+                    "mehr Frames als max_frames -> Fehler statt Ueberlauf");
+            free(b);
+        }
+    }
+
+    /* --- sg_init-Validierung --- */
+    { sg_scratch_t bad = scr; bad.fft_size = 1000;
+      T_CHECK(sg_init(&bad) != 0, "sg_init lehnt nicht-2^n ab"); }
+    { sg_scratch_t bad = scr; bad.max_frames = 0;
+      T_CHECK(sg_init(&bad) != 0, "sg_init lehnt max_frames 0 ab"); }
+    { sg_scratch_t bad = scr; bad.mag = NULL;
+      T_CHECK(sg_init(&bad) != 0, "sg_init lehnt fehlenden Puffer ab"); }
+    T_CHECK(sg_init(NULL) != 0, "sg_init(NULL) -> Fehler");
+
     free(sig);
     T_END("test_spectrogram");
 }

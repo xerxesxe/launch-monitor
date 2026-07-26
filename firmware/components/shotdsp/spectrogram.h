@@ -1,13 +1,25 @@
 /*
- * spectrogram.h — Plattformunabhängige STFT / Spektrogramm-Berechnung
+ * spectrogram.h — Plattformunabhängige STFT / Spektrogramm-Berechnung.
  *
- * Interface-Prinzip (siehe Übergabe Abschnitt 9): "Samples rein, Spektrogramm
- * raus". Aktuell reelle FFT (1 Kanal, CDM324). Eine komplexe I/Q-Variante
- * (z. B. K-LC2) kann als zusätzliche Compute-Funktion ergänzt werden, ohne
- * die downstream-Analyse zu ändern — sie liefert dann ein vorzeichenbehaftetes
- * Spektrum (positive/negative Doppler getrennt).
+ * Interface-Prinzip: "Samples rein, Spektrogramm raus".
  *
- * Keine ESP-IDF-Abhängigkeiten -> auf dem Host kompilier- und testbar.
+ * ALLOKATIONSFREI (ADR-14): Alle Arbeitspuffer stellt der Aufrufer über
+ * sg_scratch_t bereit. Auf dem MCU sind das statische Puffer — damit gibt es
+ * im DSP-Pfad keinen malloc, keine Fragmentierung und keinen Ausfallmodus
+ * "Schuss verschluckt wegen Heap".
+ *
+ * BACKEND-NAHT (ADR-15): sg_fft_forward() ist der einzige Punkt, an dem die
+ * FFT ausgeführt wird. Die Referenz ist eine Radix-2-Cooley-Tukey mit
+ * Twiddle-Tabelle. Für esp-dsp genügt es, diese eine Funktion hinter
+ * SG_BACKEND_ESPDSP zu ersetzen; das Datenlayout ist bereits interleaved
+ * complex (re,im,re,im,...), also genau das, was dsps_fft2r_fc32 erwartet.
+ *
+ * I/Q-VORBEREITUNG (ADR-16): sg_spectrogram_t trägt fft_size und two_sided
+ * explizit, statt fft_size aus n_bins abzuleiten. Eine komplexe I/Q-Variante
+ * liefert two_sided=1 und n_bins==fft_size; sg_bin_hz gibt dann
+ * VORZEICHENBEHAFTETE Frequenzen zurück (negative Doppler = Bewegung zum
+ * Radar hin). Downstream-Code muss deshalb Frequenzen, nicht Bin-Indizes,
+ * als Bandgrenzen verwenden.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -20,37 +32,75 @@
 extern "C" {
 #endif
 
+/* --- Puffergrößen (compilezeitfähig, für statische Deklaration) --------- */
+#define SG_BINS(fft)              ((fft) / 2 + 1)
+#define SG_CPLX_LEN(fft)          ((fft) * 2)      /* interleaved re,im */
+#define SG_WIN_LEN(fft)           (fft)
+#define SG_TWIDDLE_LEN(fft)       (fft)            /* fft/2 complex */
+#define SG_MAG_LEN(fft, frames)   ((frames) * SG_BINS(fft))
+
+/* Arbeitspuffer. Vom Aufrufer bereitgestellt, einmal per sg_init() gefüllt. */
 typedef struct {
-    int   fft_size;        /* z. B. 1024 */
-    int   hop;             /* z. B. 512 (50 % Overlap) */
-    float sample_rate_hz;  /* z. B. 40000 */
+    int    fft_size;
+    int    max_frames;
+    float *cplx;      /* SG_CPLX_LEN(fft_size)   — FFT-Arbeitsbereich */
+    float *win;       /* SG_WIN_LEN(fft_size)    — Hann, von sg_init gefüllt */
+    float *twiddle;   /* SG_TWIDDLE_LEN(fft_size)— von sg_init gefüllt */
+    float *mag;       /* SG_MAG_LEN(fft, frames) — Ergebnis-Spektrogramm */
+    int    ready;     /* von sg_init gesetzt */
+} sg_scratch_t;
+
+/* Bequeme statische Deklaration eines Scratch-Blocks (MCU und Host). */
+#define SG_SCRATCH_DEFINE(name, FFT, FRAMES)                                  \
+    static float name##_cplx[SG_CPLX_LEN(FFT)];                               \
+    static float name##_win[SG_WIN_LEN(FFT)];                                 \
+    static float name##_tw[SG_TWIDDLE_LEN(FFT)];                              \
+    static float name##_mag[SG_MAG_LEN(FFT, FRAMES)];                         \
+    static sg_scratch_t name = { (FFT), (FRAMES), name##_cplx, name##_win,    \
+                                 name##_tw, name##_mag, 0 }
+
+typedef struct {
+    int   fft_size;        /* explizit, NICHT aus n_bins abgeleitet */
+    int   hop;
+    float sample_rate_hz;
 } sg_params_t;
 
 typedef struct {
-    int    n_frames;       /* Anzahl Zeitframes */
-    int    n_bins;         /* fft_size/2 + 1 (reelle FFT) */
+    int    n_frames;
+    int    n_bins;         /* einseitig: fft/2+1 · zweiseitig (I/Q): fft */
+    int    fft_size;       /* explizit getragen (ADR-16) */
     int    hop;
+    int    two_sided;      /* 0 = reelle FFT · 1 = komplexe I/Q-Variante */
     float  sample_rate_hz;
-    float *mag;            /* n_frames * n_bins, lineare Magnitude, row-major */
+    const float *mag;      /* zeigt in scratch->mag, row-major */
 } sg_spectrogram_t;
 
-/* Hann-gefenstertes Magnituden-Spektrogramm aus reellen Samples berechnen.
- * Rückgabe 0 bei Erfolg. out->mag wird alloziert und gehört dem Aufrufer
- * (mit sg_free freigeben). */
-int  sg_compute(const float *samples, size_t n,
-                const sg_params_t *p, sg_spectrogram_t *out);
+/* Hann-Fenster und Twiddle-Tabelle einmalig füllen. Muss vor sg_compute()
+ * laufen. Rückgabe 0 bei Erfolg. */
+int sg_init(sg_scratch_t *s);
 
-/* Gibt out->mag frei und nullt die Struktur. */
-void sg_free(sg_spectrogram_t *sg);
+/* Hann-gefenstertes Magnituden-Spektrogramm. Alloziert nichts.
+ * Rückgabe 0 bei Erfolg, <0 bei Fehler (inkl. "mehr Frames als max_frames"). */
+int sg_compute(const float *samples, size_t n, const sg_params_t *p,
+               sg_scratch_t *s, sg_spectrogram_t *out);
 
-/* Mittenfrequenz eines Bins [Hz]: bin * sample_rate / fft_size. */
+/* Wie viele Frames sg_compute für n Samples erzeugen würde (<=0 wenn keine). */
+int sg_frame_count(size_t n, int fft_size, int hop);
+
+/* Mittenfrequenz eines Bins [Hz]. Bei two_sided VORZEICHENBEHAFTET. */
 float sg_bin_hz(const sg_spectrogram_t *sg, int bin);
 
-/* Zeit der Framemitte [ms] relativ zum ersten Sample. */
+/* Zeit der Framemitte bzw. des Framebeginns [ms] ab erstem Sample.
+ * EINZIGE Quelle für die Zeitabbildung — Downstream darf das nicht
+ * nachrechnen (ADR-17). */
 float sg_frame_time_ms(const sg_spectrogram_t *sg, int frame);
+float sg_frame_start_ms(const sg_spectrogram_t *sg, int frame);
 
 /* Magnitude an (frame, bin). Keine Bounds-Prüfung (Hot Path). */
 float sg_mag_at(const sg_spectrogram_t *sg, int frame, int bin);
+
+/* Ein Frame als zusammenhängende Zeile (für peak_find). */
+const float *sg_frame(const sg_spectrogram_t *sg, int frame);
 
 #ifdef __cplusplus
 }

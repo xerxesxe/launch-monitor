@@ -1,0 +1,45 @@
+launch-monitor — DIY Golf Launch Monitor
+Copyright (C) 2026 Jonas Hettwer
+
+Dieses Programm ist freie Software unter der AGPL-3.0-or-later.
+Den vollständigen Lizenztext enthält die Datei LICENSE.
+
+--------------------------------------------------------------------------
+Herkunft und Lizenzwahl
+--------------------------------------------------------------------------
+
+Konzeptionelle Vorlage:
+
+  OpenFlight — https://github.com/jewbetcha/openflight  (AGPL-3.0)
+
+OpenFlight diente als konzeptionelle Vorlage für den Ansatz: welche
+Parameter ein Doppler-Launch-Monitor auswertet, wie Schläger- und
+Ballsignal getrennt werden und dass jede Metrik eine Confidence bekommt.
+Diese Ideen sind über die Projektbeschreibung in docs/uebergabe.md in
+dieses Projekt eingeflossen.
+
+Klarstellung zum Umfang: Es wurde KEIN Quellcode aus OpenFlight gelesen,
+kopiert oder portiert. Alle Algorithmen in firmware/components/shotdsp/
+sind eigenständig implementiert, und mehrere weichen bewusst von der
+Vorlage ab — insbesondere die Regression auf den Impact-Zeitpunkt statt
+eines Punktschätzers (docs/entscheidungen.md, ADR-4 und ADR-6).
+
+Ein früherer Kommentar in confidence.c/.h behauptete eine direkte
+Ableitung aus OpenFlight. Das war sachlich falsch und ist korrigiert
+(ADR-30).
+
+Die AGPL-3.0 ist trotzdem bewusst gewählt: OpenFlight steht unter AGPL,
+die konzeptionelle Nähe ist gegeben, und das Projekt soll bei einer
+Veröffentlichung ohnehin unter dieser Lizenz stehen.
+
+--------------------------------------------------------------------------
+Fremdcode
+--------------------------------------------------------------------------
+
+Dieses Repository enthält keinen Fremdcode. Die FFT (Radix-2 mit
+Twiddle-Tabelle), die Peak-Suche, die Regression und der Signalgenerator
+sind eigenständige Implementierungen aus Standardliteratur-Verfahren.
+
+Bei einem späteren Umstieg des FFT-Backends auf esp-dsp (ADR-15) käme
+espressif/esp-dsp als Managed Component hinzu (Apache-2.0) — dann ist
+diese Datei zu ergänzen.

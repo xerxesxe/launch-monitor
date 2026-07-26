@@ -1,7 +1,57 @@
-# Reproduzierbare Basis-Konfig für den S3-Mini (4 MB Flash).
-# Bring-up-Werte — am realen Board in Schritt 4 verifizieren/ergänzen.
+# Reproduzierbare Basis-Konfig für den Wemos/LOLIN S3 Mini (ESP32-S3FH4R2).
+#
+# Diese Datei greift nur in einem FRISCHEN Build-Verzeichnis. Sobald ein
+# sdkconfig existiert, wird sie ignoriert — verlässlich ist `idf.py set-target
+# esp32s3` nach dem Löschen von build/ und sdkconfig.
+#
+# Die Werte hier sind nicht Kosmetik: ohne sie bricht der Build in Schritt 6/7
+# ab bzw. läuft die Firmware mit Faktor 3-4,5 zu langsam (siehe ADR-25/ADR-26).
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
-# USB-CDC als Serial-Konsole (S3 hat nativen USB, kein UART-Bridge nötig):
+
+# --- BLOCKER 1: Partitionstabelle (ADR-25) ---------------------------------
+# Default gibt der App 1 MB und skaliert nicht mit 4 MB Flash.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# --- BLOCKER 2: Takt und Optimierung (ADR-26) ------------------------------
+# Der IDF-Default für esp32s3 ist 160 MHz, NICHT 240 (belegt in
+# components/esp_system/port/soc/esp32s3/Kconfig.cpu). Alle Laufzeitbudgets
+# dieses Projekts gehen von 240 MHz aus.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# Default ist -Og (COMPILER_OPTIMIZATION_DEBUG). Für Float-DSP in engen
+# Schleifen kostet das typisch weitere 2-3x.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# --- Konsole ---------------------------------------------------------------
+# Der S3 hängt mit GPIO19/20 direkt am USB-C, es gibt KEINEN Bridge-Chip.
+# USB-Serial/JTAG ist damit die richtige Wahl (nicht ESP_CONSOLE_USB_CDC, das
+# ist der TinyUSB-Pfad). Achtung: USB-Serial/JTAG hat keine Baudrate.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# --- FreeRTOS --------------------------------------------------------------
+# Default 100 Hz = 10 ms Tick. Der Trigger braucht feinere Granularität.
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+
+# --- Heap-Hygiene ----------------------------------------------------------
+# Statische WLAN-TX-Puffer und weniger dynamische RX-Puffer: spart ~20 KiB und
+# vor allem den Heap-Churn, der sonst mit dem DSP-Pfad um dieselben Blöcke
+# konkurriert. Der DSP-Pfad selbst ist allokationsfrei (ADR-14).
+CONFIG_ESP_WIFI_TX_BUFFER_TYPE=0
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+
+# --- BLE (Phase 2) ---------------------------------------------------------
+# NimBLE statt Bluedroid: spart Flash und 50-60 KiB Heap. Erst in Schritt 7
+# einschalten, hier als Absicht dokumentiert.
+# CONFIG_BT_ENABLED=y
+# CONFIG_BT_NIMBLE_ENABLED=y
+
+# --- NICHT setzen ----------------------------------------------------------
+# Flash > 80 MHz: der in-package Flash des FH4R2 kann kein 120 MHz.
+# PSRAM: der FH4R2 hat 2 MB Quad-PSRAM, aber sie kostet internen RAM für
+# Cache/Mapping und teilt den SPI-Bus mit dem Flash. Der DSP-Pfad passt ohne
+# (ADR-14). Falls doch nötig: CONFIG_SPIRAM_MODE_QUAD (nicht Octal).

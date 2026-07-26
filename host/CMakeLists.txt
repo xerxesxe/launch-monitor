@@ -37,6 +37,7 @@ endif()
 # shotdsp-Quellen liegen im ESP-IDF-Component-Verzeichnis, werden hier aber
 # gegen den Host-Compiler gebaut (die Lib ist bewusst IDF-frei).
 set(SHOTDSP_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/components/shotdsp)
+set(LMCORE_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/components/lmcore)
 set(FIRMWARE_MAIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/main)
 
 add_library(shotdsp STATIC
@@ -49,6 +50,18 @@ target_include_directories(shotdsp PUBLIC ${SHOTDSP_DIR})
 if(NOT WIN32)
   target_link_libraries(shotdsp PUBLIC m)
 endif()
+
+# lmcore: plattformunabhaengige Firmware-Logik (Ring, Trigger, JSON, Konsole,
+# Mock). Genau wie shotdsp gegen den Host-Compiler gebaut.
+add_library(lmcore STATIC
+    ${LMCORE_DIR}/lm_ring.c
+    ${LMCORE_DIR}/lm_trigger.c
+    ${LMCORE_DIR}/shot_json.c
+    ${LMCORE_DIR}/lm_console.c
+    ${LMCORE_DIR}/mock_signal.c
+)
+target_include_directories(lmcore PUBLIC ${LMCORE_DIR})
+target_link_libraries(lmcore PUBLIC shotdsp)
 
 enable_testing()
 add_subdirectory(tests)

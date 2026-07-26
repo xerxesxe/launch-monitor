@@ -1,0 +1,110 @@
+/*
+ * dsp_task.c — Snapshot einfrieren und auswerten.
+ *
+ * Ablauf pro Impact:
+ *   1. warten, bis das Nachlauffenster vollständig im Ring steht
+ *   2. Snapshot KOPIEREN (echtes memcpy, kein Zeigertrick — der Sampler
+ *      schreibt weiter)
+ *   3. shot_analyze() aufrufen (allokationsfrei, statische Scratch-Puffer)
+ *   4. Ergebnis in die Ausgabe-Queue
+ *
+ * DEADLINE (ADR-41): Der Ring fasst 204,8 ms, das Analysefenster 160 ms. Nach
+ * dem Trigger müssen erst +80 ms Nachlauf einlaufen, dann bleiben ~44,8 ms, um
+ * zu kopieren. lm_ring_snapshot() prüft das und meldet einen Fehler, statt
+ * stillen Datenmüll zu liefern — verpasste Fenster werden gezählt
+ * (snapshot_missed) und sind damit am Aufbau diagnostizierbar.
+ *
+ * ⚠ NICHT HOST-KOMPILIERBAR (kein ESP-IDF). Nur Syntax-geprüft. Die
+ *   Kette selbst ist in host/tests/test_mock_chain.c verifiziert.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include "lm_app.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+
+static const char *TAG = "dsp";
+
+/* Statische Arbeitspuffer — kein Heap im Messpfad (ADR-14). */
+SG_SCRATCH_DEFINE(s_sg, LM_FFT_SIZE, LM_SG_MAX_FRAMES);
+SHOT_SCRATCH_DEFINE(s_shot, &s_sg, LM_FFT_SIZE, LM_SG_MAX_FRAMES);
+
+static float s_snapshot[LM_RING_SAMPLES];
+static shot_config_t s_cfg;
+
+void dsp_task(void *arg)
+{
+    (void)arg;
+
+    if (sg_init(&s_sg) != 0) {
+        ESP_LOGE(TAG, "sg_init fehlgeschlagen — DSP-Task beendet");
+        vTaskDelete(NULL);
+        return;
+    }
+    shot_config_defaults(&s_cfg);
+
+    const size_t pre  = (size_t)(LM_WINDOW_PRE_MS  / 1000.0f
+                                 * (float)LM_ADC_SAMPLE_RATE_HZ);
+    const size_t post = (size_t)(LM_WINDOW_POST_MS / 1000.0f
+                                 * (float)LM_ADC_SAMPLE_RATE_HZ);
+
+    ESP_LOGI(TAG, "bereit: Fenster %u+%u Samples (%d+%d ms)",
+             (unsigned)pre, (unsigned)post, LM_WINDOW_PRE_MS, LM_WINDOW_POST_MS);
+
+    for (;;) {
+        lm_impact_evt_t evt;
+        if (xQueueReceive((QueueHandle_t)g_impact_queue, &evt, portMAX_DELAY) != pdTRUE)
+            continue;
+
+        /* 1. Auf den Nachlauf warten. Kurze Schlafintervalle, damit die
+         *    Kopier-Deadline (ADR-41) nicht durch groben Tick verschenkt wird. */
+        const size_t need = evt.impact_pos + post;
+        int waited_ms = 0;
+        while (lm_ring_total(&g_app.ring) < need && waited_ms < 500) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+            waited_ms += 2;
+        }
+
+        /* 2. Snapshot kopieren. Schlägt fehl, wenn der Sampler das Fenster
+         *    überholt hat — dann ist die Messung verloren, aber NICHT falsch. */
+        const int64_t t0 = esp_timer_get_time();
+        size_t idx = 0;
+        if (lm_ring_snapshot(&g_app.ring, evt.impact_pos, pre, post,
+                             (float)(1 << LM_ADC_BITS),
+                             s_snapshot, LM_RING_SAMPLES, &idx) != 0) {
+            ++g_app.stats.snapshot_missed;
+            ESP_LOGW(TAG, "Fenster verpasst (Impact %u, Ring %u) — "
+                          "Auswertung zu langsam?",
+                     (unsigned)evt.impact_pos,
+                     (unsigned)lm_ring_total(&g_app.ring));
+            continue;
+        }
+
+        /* 3. Auswerten. */
+        shot_result_t r;
+        const int rc = shot_analyze(s_snapshot, pre + post, idx, &s_cfg,
+                                    &s_shot, &r);
+        const int64_t dt_us = esp_timer_get_time() - t0;
+
+        if (rc != 0) {
+            ++g_app.stats.snapshot_missed;
+            ESP_LOGW(TAG, "shot_analyze rc=%d", rc);
+            continue;
+        }
+        lm_stats_count(&g_app.stats, &r);
+
+        if (g_app.debug_mode)
+            ESP_LOGI(TAG, "Auswertung %lld us, valid=%d, reject=%s",
+                     dt_us, r.valid, shot_reject_str(r.reject));
+
+        /* 4. Weitergeben. Volle Queue heißt verwerfen und zaehlen — nicht
+         *    blockieren (der DSP-Task darf den naechsten Schuss nicht
+         *    aufhalten) und nicht wachsen lassen. */
+        if (xQueueSend((QueueHandle_t)g_result_queue, &r, 0) != pdTRUE)
+            ++g_app.stats.queue_dropped;
+    }
+}

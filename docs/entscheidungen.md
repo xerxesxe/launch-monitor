@@ -705,3 +705,200 @@ Messreihen ausdrücklich **nicht** beweisen:
    `largest_free_block` über viele Schläge).
 6. **Board-Variante.** Bei einem S3 Mini **Pro** kollidiert GPIO7 mit dem
    WS2812-VDD-Gate. Vor dem Löten prüfen.
+
+---
+
+# Schritt 4 — Firmware-Anbindung (ADR-31 bis ADR-42)
+
+Leitgedanke: **so viel wie möglich außerhalb der IDF-Tasks**. Alles, was
+rechnet oder entscheidet, liegt in `components/lmcore` und ist host-getestet;
+in `main/` bleibt nur Verdrahtung. Deshalb sind von Schritt 4 fünf von sieben
+Bausteinen verifiziert, obwohl noch keine Hardware existiert.
+
+| Baustein | Ort | Verifikation |
+|---|---|---|
+| Ringpuffer + Snapshot | `lmcore/lm_ring.c` | `test_lm_ring` |
+| Impact-Trigger | `lmcore/lm_trigger.c` | `test_lm_trigger` |
+| JSON-Ausgabe | `lmcore/shot_json.c` | `test_shot_json` |
+| Konsole | `lmcore/lm_console.c` | `test_lm_console` |
+| Mock-Signalquelle | `lmcore/mock_signal.c` | `test_mock_chain` (End-to-End) |
+| ADC/I2S/FreeRTOS-Glue | `main/*.c` | nur Syntax (`syntax_check_firmware.sh`) |
+
+## ADR-31 — Monotoner Schreibzähler statt Modulo-Index
+
+**Kontext.** Der ADC schreibt per DMA weiter, während der DSP-Task ein Fenster
+einfriert. Mit einem reinen Modulo-Index lässt sich „dieses Fenster ist schon
+überschrieben" nicht von „gerade frisch geschrieben" unterscheiden — der Fehler
+wäre stumm und das Ergebnis Datenmüll mit gültigem Aussehen.
+
+**Entscheidung.** `lm_ring_t.total` zählt monoton alle je geschriebenen Samples.
+`lm_ring_window_available()` prüft damit exakt, ob `[center−pre, center+post)`
+noch im Puffer liegt; `lm_ring_snapshot()` verweigert sonst mit Fehler.
+Verpasste Fenster werden als `snapshot_missed` gezählt und sind am Aufbau
+diagnostizierbar.
+
+## ADR-32 — DC-Entfernung über den Fenstermittelwert
+
+**Kontext.** Der MAX9814 sitzt auf 1,25 V, also **nicht** auf ADC-Mittenskala
+(1,65 V bei 3,3 V Referenz). Ein fester Offset wäre falsch, und der Arbeitspunkt
+driftet zudem mit Temperatur und Versorgung.
+
+**Entscheidung.** Der Snapshot zieht den Mittelwert des Fensters ab (ein
+zusätzlicher Durchlauf, ~6400 Additionen — vernachlässigbar). Nebeneffekt: Ein
+reiner DC-Pegel wird **exakt null** und fällt damit sauber durch den absoluten
+Energieboden (ADR-7b). Im Test verifiziert.
+
+## ADR-33 — Warmlauf des Triggers
+
+Ohne Warmlauf löst der erste Sub-Block gegen einen Hintergrund von ~0 immer aus.
+`LM_TRIGGER_WARMUP_MS` (300 ms) hält den Trigger stumm, bis der EMA steht.
+
+## ADR-34 — Hintergrund während der Sperrzeit einfrieren
+
+Würde der Hintergrund-EMA während der Entprellung nachgeführt, zöge der Impact
+selbst ihn nach oben — und der nächste, gleich laute Schlag löste nicht mehr aus.
+Im Test: zwei identische Schläge mit Ruhe dazwischen lösen beide aus.
+
+## ADR-35 — Re-Arm-Hysterese gegen Dauerpegel
+
+**Kontext.** ADR-34 hat eine Kehrseite: bei einem **Dauer**pegel (Wind, Gespräch,
+Ventilator) ist der Hintergrund nach Ablauf der Sperre noch auf dem alten,
+leisen Stand — also löst es sofort wieder aus. Gemessen: **6 Trigger in 3 s**
+Dauerlärm, jeder davon eine vergeudete Auswertung.
+
+**Entscheidung.** Nach einem Trigger bleibt der Trigger gesperrt, bis der Pegel
+wieder unter (Schwelle − `LM_TRIGGER_HYSTERESIS_DB`) fällt. Ein echter zweiter
+Schlag ist nicht betroffen: zwischen zwei Schwüngen liegt ~1 s Ruhe, der Trigger
+armiert von selbst.
+
+**Messung.** Dauerpegel: 6 → **1 Trigger**. Zwei echte Schläge: weiterhin beide.
+
+## ADR-36 — JSON trägt `smash_uncertain` und meldet Verwerfungen
+
+**Kontext.** Das in der Übergabe dokumentierte JSON hat kein Feld für
+Unsicherheit. Ein Konsument, der wie im Akzeptanzkriterium auf
+`confidence > 0.7` filtert, könnte eine unplausible Messung nicht erkennen.
+Außerdem verlangt die Spec, Fehlauslösungen zu „zählen" — am Abschlagplatz will
+man aber wissen, **warum** nichts kam.
+
+**Entscheidung.** Das Shot-Event enthält zusätzlich `smash_uncertain`.
+Verworfene Ereignisse erscheinen als eigenes Event mit `reason` im Klartext.
+Ohne Schlägermessung sind `club_speed_ms` und `smash` **`null`**, nicht `0` —
+eine Null wäre eine Zahl, mit der ein Konsument rechnen würde.
+
+```json
+{"event":"shot","ts":42,"ball_speed_ms":60.01,"club_speed_ms":42.02,
+ "smash":1.43,"confidence":{"ball":1.00,"club":1.00},
+ "smash_uncertain":false,"method":"measured","gain_db":50}
+{"event":"reject","ts":43,"reason":"no_ball_peak","club_speed_ms":42.02}
+```
+
+Im Debug-Modus kommt ein `diag`-Objekt hinzu (Framezahlen, SNRs,
+Fit-Steigungen, Fit-Güten) — genau die Größen, mit denen sich die
+`TUNING`-Werte nachziehen lassen.
+
+## ADR-37 — Trunkierungsschutz beim Serialisieren
+
+Eine abgeschnittene JSON-Zeile ist für den Konsumenten kaputt und schwer zu
+diagnostizieren. Alle `shot_json_*`-Funktionen bauen die Zeile in einem lokalen
+Puffer und kopieren erst bei vollständigem Erfolg; bei zu kleinem Ziel geben sie
+−1 zurück und hinterlassen **nichts Halbes**.
+
+## ADR-38 — Mock prozedural statt eingebettetes Array
+
+**Kontext.** Eine vorberechnete Tabelle für 160 ms wären 6400 Werte: ~40 KB
+Quelltext, 12,8 KB Flash — und sie wäre stumm veraltet, sobald sich Samplerate
+oder Fenster ändern.
+
+**Entscheidung.** `mock_signal.c` erzeugt den Datenstrom prozedural als
+12-bit-ADC-Codes (~1 KB Code), skaliert mit der Konfiguration und ist gegen den
+Analyzer verifizierbar. Der Test prüft zusätzlich, dass blockweises Erzeugen
+bit-identisch zum Erzeugen in einem Stück ist (die Phase läuft über
+Blockgrenzen weiter) — sonst würde die Blockgröße des Samplers das Signal
+verändern.
+
+**Messung (End-to-End über die volle Kette).** Mock → Ring → Snapshot →
+`shot_analyze` → JSON:
+
+| Größe | Vorgabe | gemessen |
+|---|---|---|
+| Schläger am Impact | 42,0 m/s | **42,02** |
+| Ball Abflug | 60,0 m/s | **60,01** |
+| Smash | 1,429 | 1,428 |
+
+Zusätzlich über drei Geschwindigkeitspaare (35/50, 42/60, 50/72 m/s) geprüft.
+Ohne Ball verwirft die Kette korrekt und erzeugt ein `reject`-Event.
+
+## ADR-39 — Mock hat einen eigenen Mikrofonkanal
+
+**Kontext.** Beim Schreiben des Tests habe ich den Trigger zunächst mit dem
+**Radar**signal gefüttert — und er löste nicht aus. Zu Recht: der
+Schlägerkopf-Ton läuft durchgehend und hält den Hintergrund dauerhaft hoch, ein
+Sprung von 20 dB kommt nie zustande. Im Gerät hört ein **Mikrofon** den
+Impact-Knack gegen nahezu Stille; das sind zwei physikalisch verschiedene
+Sensoren.
+
+**Entscheidung.** `mock_fill()` liefert den Radar-/ADC-Kanal,
+`mock_fill_mic()` den Mikrofonkanal (leises Umgebungsgeräusch + kurzer Knack).
+Der MOCK-Pfad der Firmware speist beide aus derselben Quelle, sodass der Impact
+exakt bekannt ist.
+
+**Messung.** Trigger feuert 1,00 ms nach dem Impact; ohne Knack null
+Fehlauslösungen.
+
+## ADR-40 — Zeitbezug zwischen Mikrofon- und ADC-Takt
+
+**Kontext.** Der Trigger arbeitet im Mikrofontakt (16 kHz), der Ring im ADC-Takt
+(40 kHz), auf **unabhängigen Clocks**. Es gibt keine gemeinsame Sample-Nummer.
+
+**Entscheidung.** Bei einem Trigger wird die Impact-Position aus dem aktuellen
+Ring-Stand abgeleitet, korrigiert um `TRIGGER_LATENCY_MS` (4 ms: halber
+I2S-Block + halbes RMS-Raster). Der Restfehler ist **Trigger-Jitter** und damit
+die wichtigste offene Größe fürs Bring-up — deshalb steht die Latenz als
+benannte Konstante im Code und nicht versteckt in einer Rechnung.
+
+**Offen und bewusst so:** Wie groß der Jitter real ist, muss gemessen werden.
+Ein Versatz von wenigen ms verschiebt die Analysefenster; das Schlägerfenster
+endet bei −3 ms, hat also wenig Rand. Falls der Jitter größer ausfällt, sind die
+Fenster zu weiten oder der Impact aus dem Radarsignal nachzujustieren
+(der Knack ist auch dort sichtbar).
+
+## ADR-41 — Snapshot als echte Kopie, mit Deadline
+
+Der Ring fasst 204,8 ms, das Analysefenster 160 ms. Nach dem Trigger müssen
+erst +80 ms Nachlauf einlaufen, dann bleiben **~44,8 ms** zum Kopieren.
+`dsp_task` wartet in 2-ms-Schritten auf den Nachlauf und kopiert dann per
+`lm_ring_snapshot()` — ein echtes `memcpy`, kein Zeigertrick, weil der Sampler
+weiterschreibt. Reicht die Zeit nicht, meldet der Snapshot einen Fehler und die
+Messung ist **verloren, aber nicht falsch** (`snapshot_missed`).
+
+Nach ADR-1 (Twiddle-Tabelle) liegt die Auswertung bei geschätzten 6–9 ms, die
+Marge ist also groß. Der Boot-Banner in `app_main.c` misst sie auf echter
+Hardware nach.
+
+## ADR-42 — Core-Pinning: Messen auf Core 1, Netz auf Core 0
+
+Eine lange Auswertung darf den WLAN-Stack nicht verhungern lassen (Overruns,
+Disconnects), und WLAN-TX stört umgekehrt den ADC. `sampler`, `trigger` und
+`dsp` laufen deshalb auf Core 1, `output` auf Core 0. Die Queues sind auf
+`LM_SHOT_QUEUE_LEN` begrenzt: bei Überlauf wird verworfen und **gezählt**, nicht
+blockiert und nicht gewachsen — sonst frisst der Betrieb ohne PC den Heap.
+
+---
+
+## Offene Punkte nach Schritt 4
+
+Zusätzlich zu den Punkten oben:
+
+7. **Die IDF-Anbindung ist unverifiziert.** `main/*.c` ist syntaktisch geprüft
+   (gültiges C, interne Konsistenz), aber die ESP-IDF-API-Nutzung kann hier
+   niemand prüfen — dafür fehlt die Toolchain. Erwartete Stolpersteine beim
+   ersten `idf.py build`: Feldnamen in `adc_continuous_config_t`, das
+   `adc_digi_output_data_t`-Bitfeld (Typ2-Layout ist chipabhängig) und die
+   I2S-Slot-Konfiguration für den INMP441.
+8. **`getchar()` nicht-blockierend** ist mit USB-Serial/JTAG angenommen, nicht
+   verifiziert. Falls es blockiert, hängt `output_task` — dann auf
+   `usb_serial_jtag_read_bytes()` mit Timeout umstellen.
+9. **`dump` (Spektrogramm-CSV) fehlt noch.** Der Analyzer behält das
+   Spektrogramm nicht über den Aufruf hinaus. Kommt mit Schritt 8, weil es zum
+   Tuning-Guide gehört.

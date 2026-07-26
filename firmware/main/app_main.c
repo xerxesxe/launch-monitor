@@ -1,90 +1,127 @@
 /*
- * app_main.c — Einstiegspunkt der Launch-Monitor-Firmware (Skelett).
+ * app_main.c — Einstiegspunkt: Verdrahtung der vier Tasks.
  *
- * Task-Architektur (Bring-up in Schritt 4-6):
+ * Die eigentliche Logik liegt in components/ und ist host-getestet:
+ *   shotdsp  Spektrogramm, Peak-Suche, Schuss-Analyse, Confidence
+ *   lmcore   Ringpuffer, Impact-Trigger, JSON, Konsole, Mock-Signal
+ * Diese Datei enthält bewusst keine Rechenlogik.
  *
- *   sampler_task   Core 1, Prio 20  ADC-DMA (adc_continuous) -> Ringpuffer.
- *                                   Mit LM_MOCK_ADC=1: Playback einer
- *                                   eingebetteten Testsequenz.
- *   trigger_task   Core 1, Prio 19  I2S-MEMS lesen, gleitendes RMS,
- *                                   Impact-Trigger + Entprellung.
- *   dsp_task       Core 1, Prio 10  Snapshot KOPIEREN, shot_analyze(),
- *                                   Ergebnis in die Queue.
- *   output_task    Core 0, Prio  5  Serial-JSON / MQTT / BLE.
+ * TASK-LAYOUT (Core-Pinning, ADR-42): Die Messtasks laufen auf Core 1, alles
+ * Netzwerkartige auf Core 0. Sonst kann eine lange Auswertung den WLAN-Stack
+ * verhungern lassen (Puffer-Overruns, Disconnects) — und WLAN-TX stört
+ * umgekehrt den ADC, weshalb Messen und Senden ohnehin zeitlich getrennt
+ * werden.
  *
- * WICHTIG für Schritt 4 (aus dem Review):
- *  - Der Snapshot muss ein echtes memcpy sein, kein Zeigertrick. Der Ring
- *    fasst 204,8 ms, das Analysefenster 160 ms — nach dem Trigger bleiben
- *    ~44,8 ms, um zu kopieren, bevor der Sampler die Daten überschreibt.
- *  - Der DSP-Pfad ist allokationsfrei (ADR-14): sg_init() einmal beim Start,
- *    danach kein malloc. Die Scratch-Puffer sind statisch (s. u.).
- *  - Messen und Senden zeitlich trennen (WLAN-TX stört den ADC): erst
- *    auswerten, dann publizieren. Messtasks auf Core 1, Netzwerk auf Core 0.
- *  - Die Shot-Queue ist begrenzt (LM_SHOT_QUEUE_LEN) mit expliziter
- *    Drop-Politik — sonst frisst sie im Betrieb ohne PC den Heap.
+ * ⚠ NICHT HOST-KOMPILIERBAR (kein ESP-IDF). Nur Syntax-geprüft
+ *   (host/tools/syntax_check_firmware.sh). Die Kette Mock -> Ring -> Analyse
+ *   -> JSON ist in host/tests/test_mock_chain.c verifiziert.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
-#include "config.h"
-#include "shot_analyzer.h"
-#include "spectrogram.h"
+#include "lm_app.h"
 
-/* IDF-Header kommen beim Bring-up (Schritt 4):
- *   #include "freertos/FreeRTOS.h"   #include "freertos/task.h"
- *   #include "freertos/queue.h"      #include "esp_log.h"
- *   #include "esp_chip_info.h"       #include "esp_heap_caps.h"
- *   #include "esp_timer.h"           #include "nvs_flash.h"
- */
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "nvs_flash.h"
 
-/* Statische Arbeitspuffer — kein Heap im Messpfad (ADR-14).
- * Gesamtbedarf ca. 80 KiB, gemessen gegen ~137-243 KiB freien Heap. */
-SG_SCRATCH_DEFINE(g_sg_scratch, LM_FFT_SIZE, LM_SG_MAX_FRAMES);
-SHOT_SCRATCH_DEFINE(g_shot_scratch, &g_sg_scratch, LM_FFT_SIZE, LM_SG_MAX_FRAMES);
+#include <stdio.h>
 
-/* Ringpuffer und Snapshot. uint16_t für den Ring (12-bit-ADC-Rohwerte),
- * float für den Snapshot, weil shot_analyze() float erwartet. */
-static uint16_t g_ring[LM_RING_SAMPLES];
-static float    g_snapshot[LM_RING_SAMPLES];
+static const char *TAG = "app";
 
-static shot_config_t g_cfg;
+lm_app_t g_app;
+void *g_impact_queue;
+void *g_result_queue;
+
+/* Ringpuffer-Speicher: 8192 uint16_t = 16 KiB, statisch (ADR-14). */
+static uint16_t s_ring_mem[LM_RING_SAMPLES];
+
+uint32_t lm_now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+/* Boot-Banner mit genau den Zahlen, mit denen sich die RAM-Rechnung aus
+ * docs/entscheidungen.md auf echter Hardware VERIFIZIEREN lässt statt zu
+ * schätzen. Dieselbe Zeile gehört später nach WLAN- und BLE-Start. */
+static void log_resources(const char *phase)
+{
+    ESP_LOGI(TAG, "[%s] free=%u min_free=%u largest_internal=%u",
+             phase,
+             (unsigned)esp_get_free_heap_size(),
+             (unsigned)esp_get_minimum_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+}
 
 void app_main(void)
 {
-    /* 1. Konfiguration: Defaults kommen aus shot_tuning.h — dieselbe Quelle,
-     *    gegen die die Host-Tests laufen (ADR-8). */
-    shot_config_defaults(&g_cfg);
+    /* NVS wird von WLAN (Schritt 6) gebraucht; hier schon initialisieren,
+     * damit ein korrupter Bereich früh auffällt. */
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
 
-    /* 2. Spektrogramm-Scratch einmalig initialisieren (Hann + Twiddles).
-     *    Ohne das schlägt jedes sg_compute() fehl. */
-    if (sg_init(&g_sg_scratch) != 0) {
-        /* ESP_LOGE(TAG, "sg_init fehlgeschlagen"); */
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    ESP_LOGI(TAG, "launch-monitor %s | %d Core(s), rev %d | mock=%d",
+             LM_FW_VERSION, chip.cores, chip.revision, LM_MOCK_ADC);
+    log_resources("boot");
+
+    /* Zustand. */
+    g_app.debug_mode = 0;
+    g_app.mock_requested = 0;
+    lm_stats_reset(&g_app.stats);
+    if (lm_ring_init(&g_app.ring, s_ring_mem, LM_RING_SAMPLES) != 0) {
+        ESP_LOGE(TAG, "Ringpuffer-Init fehlgeschlagen");
         return;
     }
 
-    /* 3. TODO Schritt 4 — Boot-Banner. Genau diese Zahlen brauchen wir, um die
-     *    RAM-Rechnung auf echter Hardware zu VERIFIZIEREN statt zu schätzen,
-     *    und um die Fragmentierung über viele Schläge zu beobachten:
-     *
-     *    ESP_LOGI(TAG, "rev=%d cpu=%d MHz free=%u min_free=%u largest=%u",
-     *             chip.revision, ets_get_cpu_frequency(),
-     *             esp_get_free_heap_size(), esp_get_minimum_free_heap_size(),
-     *             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-     *
-     *    Dieselbe Zeile nach WLAN-Start, nach BLE-Start und nach dem ersten
-     *    shot_analyze().
-     */
+    /* Begrenzte Queues: bei Überlauf wird verworfen und gezählt, nicht
+     * gewachsen (sonst frisst der Betrieb ohne PC den Heap). */
+    g_impact_queue = xQueueCreate(LM_SHOT_QUEUE_LEN, sizeof(lm_impact_evt_t));
+    g_result_queue = xQueueCreate(LM_SHOT_QUEUE_LEN, sizeof(shot_result_t));
+    if (!g_impact_queue || !g_result_queue) {
+        ESP_LOGE(TAG, "Queue-Anlage fehlgeschlagen");
+        return;
+    }
 
-    /* 4. TODO Schritt 4: Queues + Tasks
-     *      g_shot_queue = xQueueCreate(LM_SHOT_QUEUE_LEN, sizeof(shot_result_t));
-     *      xTaskCreatePinnedToCore(sampler_task, "sampler", 4096, NULL,
-     *                              LM_PRIO_SAMPLER, NULL, LM_CORE_DSP);
-     *      ... trigger_task, dsp_task (LM_CORE_DSP), output_task (LM_CORE_NET)
-     *
-     * 5. TODO Schritt 4: LM_MOCK_ADC -> eingebettete Testsequenz abspielen,
-     *    einen Schuss auswerten, JSON auf Serial ausgeben.
-     */
+    /* Konsole nicht-blockierend, damit output_task nicht an getchar() hängt. */
+    setvbuf(stdin, NULL, _IONBF, 0);
 
-    (void)g_ring;
-    (void)g_snapshot;
-    (void)g_shot_scratch;
+    /* Messtasks auf Core 1, Ausgabe/Netzwerk auf Core 0 (ADR-42). */
+    xTaskCreatePinnedToCore(sampler_task, "sampler", 4096, NULL,
+                            LM_PRIO_SAMPLER, NULL, LM_CORE_DSP);
+    xTaskCreatePinnedToCore(trigger_task, "trigger", 4096, NULL,
+                            LM_PRIO_TRIGGER, NULL, LM_CORE_DSP);
+    /* dsp_task braucht mehr Stack: shot_analyze arbeitet mit statischen
+     * Puffern, aber die Aufrufkette selbst ist tiefer. */
+    xTaskCreatePinnedToCore(dsp_task, "dsp", 8192, NULL,
+                            LM_PRIO_DSP, NULL, LM_CORE_DSP);
+    xTaskCreatePinnedToCore(output_task, "output", 4096, NULL,
+                            LM_PRIO_OUTPUT, NULL, LM_CORE_NET);
+
+    log_resources("tasks gestartet");
+
+#if LM_MOCK_ADC
+    /* Ohne Hardware gibt es keinen echten Impact — nach dem Warmlaufen des
+     * Triggers einen Mock-Schuss anstoßen, damit das Akzeptanzkriterium
+     * ("MOCK_ADC-Schlag erzeugt korrektes JSON") ohne Eingriff erfüllt wird.
+     * Weitere Schüsse per 'mock' auf der Konsole. */
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    ESP_LOGI(TAG, "MOCK: loese einen Schuss aus");
+    g_app.mock_requested = 1;
+#endif
+
+    /* app_main darf zurückkehren; die Tasks laufen weiter. Vorher noch eine
+     * Ressourcenzeile, nachdem der erste Schuss durch ist. */
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    log_resources("nach erstem Schuss");
 }

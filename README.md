@@ -7,13 +7,17 @@ Smash-Faktor extrahiert und per **Serial / MQTT / BLE** ausgibt.
 Low-Cost-Nachbau (~55 €) der Kernfunktion eines Launch-Monitors
 (Vorbild: Shot Scope LM1 / Rapsodo MLM).
 
-- **Ursprüngliche Projektbeschreibung:** [`docs/uebergabe.md`](docs/uebergabe.md)
-- **Entscheidungen, Messungen und Abweichungen davon:**
+- **Bedienung** (Flashen, Konsole, Ausgabeformat, Tuning):
+  [`docs/bedienung.md`](docs/bedienung.md) ← *hier anfangen*
+- **Entscheidungen, Messungen und Abweichungen von der Spec:**
   [`docs/entscheidungen.md`](docs/entscheidungen.md) ← *hier steht das Warum*
+- **Ursprüngliche Projektbeschreibung:** [`docs/uebergabe.md`](docs/uebergabe.md)
 - **Hardware-Aufbau:** [`docs/steckbrett-aufbau.md`](docs/steckbrett-aufbau.md)
 
-> **Status:** Hardware noch nicht eingetroffen. Die DSP-Logik ist fertig und
-> gegen synthetische Signale validiert; Firmware-Bring-up ist Schritt 4.
+> **Status:** Hardware noch nicht eingetroffen. Die Firmware läuft im
+> **Mock-Betrieb** komplett durch (Signalquelle → Ringpuffer → Trigger →
+> Analyse → JSON) und ist host-verifiziert; die ESP-IDF-Anbindung ist verdrahtet,
+> aber ungetestet.
 
 ## Was das Gerät messen soll — und wie genau es das tut
 
@@ -70,25 +74,39 @@ also keine Fragmentierung und kein Ausfallmodus „Schlag verschluckt wegen Heap
 ```
 launch-monitor/
 ├── firmware/
-│   ├── main/
-│   │   ├── config.h          Hardware: Pins, ADC, Trigger, MQTT/BLE, Tasks
-│   │   ├── app_main.c        Task-Architektur (Bring-up Schritt 4)
-│   │   └── CMakeLists.txt
+│   ├── main/                 NUR Verdrahtung, keine Rechenlogik (IDF-abhängig)
+│   │   ├── config.h          Hardware: Pins, ADC, Tasks, MQTT/BLE
+│   │   ├── app_main.c        4 Tasks, Core-Pinning, Boot-Banner
+│   │   ├── sampler.c         adc_continuous / Mock-Playback
+│   │   ├── trigger_task.c    I2S-Mikrofon → Impact-Ereignis
+│   │   ├── dsp_task.c        Snapshot → shot_analyze → Queue
+│   │   └── output_serial.c   JSON-Zeilen + Konsole
 │   ├── components/shotdsp/   plattformunabhängige DSP-Lib
 │   │   ├── shot_tuning.h     ← EINZIGE Quelle aller Tuning-Werte
 │   │   ├── spectrogram.c/.h  STFT, Twiddle-Tabelle, FFT-Backend-Naht
 │   │   ├── peak.c/.h         Median-Rauschteppich, SNR + absoluter Boden
 │   │   ├── shot_analyzer.c/.h Regression auf t=0, Abweisungen, Confidence
 │   │   └── confidence.c/.h
+│   ├── components/lmcore/    plattformunabhängige Firmware-Logik
+│   │   ├── lm_ring.c/.h      Ringpuffer + Snapshot (monotoner Zähler)
+│   │   ├── lm_trigger.c/.h   Impact-Trigger (Warmlauf, Entprellung, Re-Arm)
+│   │   ├── shot_json.c/.h    JSON-Serialisierung + Zähler
+│   │   ├── lm_console.c/.h   serieller Kommando-Parser
+│   │   └── mock_signal.c/.h  synthetischer Schuss als ADC-Codes
 │   ├── partitions.csv        2,5 MB App (Default 1 MB reicht nicht)
 │   └── sdkconfig.defaults    240 MHz, -O2, Partitionen, FreeRTOS 1 kHz
 ├── host/                     Host-Build & Tests (kein IDF)
-│   ├── tests/                8 Tests, CTest
+│   ├── tests/                13 Tests, CTest
 │   └── tools/
 │       ├── synth_shot.py     synthetische Signale (WAV/CSV, 7 Presets)
-│       └── plot_spectrogram.py  ASCII-/PNG-Spektrogramm, Geschwindigkeitsprofil
+│       ├── plot_spectrogram.py  ASCII-/PNG-Spektrogramm, Geschwindigkeitsprofil
+│       └── syntax_check_firmware.sh  IDF-Dateien ohne IDF syntaxprüfen
 └── docs/
 ```
+
+**Architektur-Regel:** Was rechnet oder entscheidet, gehört in `components/` und
+ist host-getestet. In `main/` bleibt nur Verdrahtung. Deshalb sind von Schritt 4
+fünf von sieben Bausteinen verifiziert, obwohl keine Hardware existiert.
 
 ## Host-Build & Tests (ohne Hardware)
 
@@ -109,7 +127,8 @@ ctest --test-dir build/asan --output-on-failure
 # WSL2: falls ASan hängt (bekanntes ASLR-Problem), `setarch -R ctest ...`
 ```
 
-**Test-Status: 8/8 grün**, `-Wall -Wextra -Werror` warnungsfrei, ASan+UBSan clean.
+**Test-Status: 13/13 grün**, `-pedantic -Wall -Wextra -Werror` warnungsfrei,
+ASan+UBSan clean.
 
 | Test | prüft |
 |---|---|
@@ -121,6 +140,20 @@ ctest --test-dir build/asan --output-on-failure
 | `test_synth_xcheck` | `synth.c` ↔ `synth_shot.py` samplegenau |
 | `test_shot_analyzer` | Präzision, Schätzer, Abweisungen, Cosinus |
 | `test_smoke` | End-to-End-Invarianten der öffentlichen API |
+| `test_lm_ring` | Ringpuffer + Snapshot: Grenzen, Überlauf, DC-Entfernung |
+| `test_lm_trigger` | Impact-Trigger: Warmlauf, Entprellung, Re-Arm |
+| `test_shot_json` | JSON-Format + Trunkierungsschutz |
+| `test_lm_console` | serielle Kommandos + Überlaufschutz |
+| `test_mock_chain` | **komplette Kette** Mock → Ring → Analyse → JSON |
+
+Die ESP-IDF-Dateien lassen sich hier nicht kompilieren (keine Toolchain), sind
+aber syntaktisch geprüft — in **beiden** Betriebsarten:
+
+```bash
+bash host/tools/syntax_check_firmware.sh
+```
+
+Das beweist gültiges C und interne Konsistenz, **nicht** korrekte IDF-API-Nutzung.
 
 ## Signale erzeugen und ansehen
 
@@ -146,26 +179,28 @@ zeigt den Schläger-Chirp und den Ball-Ton samt SNR pro Frame.
 
 > Skelett — Bring-up in Schritt 4.
 
+Ausführlich in [`docs/bedienung.md`](docs/bedienung.md). Kurzfassung:
+
 ```bash
+esptool.py --port /dev/ttyACM0 erase_flash   # Board kommt mit MicroPython
 cd firmware
-idf.py set-target esp32s3     # verlässlicher als sdkconfig.defaults allein
-idf.py build
-idf.py -p <PORT> flash monitor
+idf.py set-target esp32s3                    # verlässlicher als sdkconfig.defaults
+idf.py -p /dev/ttyACM0 build flash monitor -DLM_MOCK_ADC=1
 ```
 
-Beim ersten Mal: Das Board kommt **mit MicroPython ab Werk** → vorher
-`esptool.py erase_flash`.
-
-Mock-Schuss ohne Radar (ab Schritt 4): mit `-DLM_MOCK_ADC=1` kompilieren.
+Im Mock-Betrieb braucht es **kein Radar**: die Firmware erzeugt den Datenstrom
+selbst, löst nach 1,5 s einen Schuss aus und gibt das JSON aus. Weitere Schüsse
+per `mock` auf der Konsole; `help` zeigt alle Kommandos.
 
 ## Fortschritt
 
 - [x] 1. Repo-Gerüst + CMake für Host-Build
 - [x] 2. `synth_shot.py` + Unit-Tests (TDD-Baseline)
 - [x] 3. `shotdsp` implementieren
-- [x] **3b. Code-Review + Überarbeitung** (26 ADRs, siehe `docs/entscheidungen.md`)
-- [ ] **4. ESP-IDF: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe**
-- [ ] 5. `adc_continuous`-Sampler + I2S-Trigger (Hardware-Pfad)
+- [x] 3b. Code-Review + Überarbeitung (30 ADRs, siehe `docs/entscheidungen.md`)
+- [x] **4. ESP-IDF: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe** (host-verifiziert;
+      IDF-Anbindung geschrieben, aber unkompiliert)
+- [ ] **5. Hardware-Bring-up: `adc_continuous` + I2S-Trigger am echten Aufbau**
 - [ ] 6. MQTT + HA-Discovery
 - [ ] 7. BLE-Skelett (GATT, Notify)
 - [ ] 8. Doku: Flash-Anleitung, serielle Kommandos, Tuning-Guide

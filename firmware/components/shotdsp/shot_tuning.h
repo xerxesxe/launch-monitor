@@ -205,4 +205,40 @@
 /* Gewicht der Fit-Güte (R^2 der Regression) in der Confidence. */
 #define LM_CONF_FIT_WEIGHT          0.30f
 
+/* ======================================================================
+ * Impact-Trigger (I2S-Mikrofon)
+ *
+ * Liegt hier und nicht in config.h, weil lm_trigger host-getestet wird und
+ * die Testsuite dieselben Werte sehen muss wie die Firmware (ADR-8).
+ * ====================================================================== */
+
+/* Pegelsprung über dem gleitenden Hintergrund-RMS, der als Impact zählt. */
+#define LM_TRIGGER_THRESHOLD_DB     20.0f   /* TUNING */
+
+/* Sperrzeit nach einem Trigger. Deckt Durchschwung und Nachhall ab und
+ * verhindert Mehrfachauslösung an einem Schlag. */
+#define LM_TRIGGER_DEBOUNCE_MS      500     /* TUNING */
+
+/* Stumm, bis der Hintergrund etabliert ist (ADR-33). Ohne Warmlauf löst der
+ * erste Block gegen einen Hintergrund von ~0 immer aus. */
+#define LM_TRIGGER_WARMUP_MS        300.0f  /* TUNING */
+
+/* Zeitkonstante des Hintergrund-EMA. Lang genug, dass ein Schlag ihn nicht
+ * nach oben zieht; kurz genug, dass sich der Trigger an wechselnde
+ * Umgebungslautstärke anpasst (Range vs. Netz im Keller). */
+#define LM_TRIGGER_BG_TAU_MS        400.0f  /* TUNING */
+
+/* Untergrenze des Hintergrunds: verhindert, dass in absoluter Stille jede
+ * Winzigkeit als riesiger Pegelsprung erscheint. */
+#define LM_TRIGGER_BG_FLOOR         1e-4f   /* TUNING */
+
+/* Re-Arm-Hysterese (ADR-35): Nach einem Trigger ist der Trigger gesperrt, bis
+ * der Pegel wieder unter (Schwelle - Hysterese) fällt. Ohne das löst ein
+ * DAUERpegel — Wind, Gespräch, laufender Ventilator — nach jeder Sperrzeit
+ * erneut aus (gemessen: 6 Trigger in 3 s), weil der Hintergrund während der
+ * Sperre bewusst nicht nachgeführt wird (ADR-34). Ein echter zweiter Schlag
+ * ist davon nicht betroffen: zwischen zwei Schwüngen liegt ~1 s Ruhe, der
+ * Trigger armiert sich also von selbst. */
+#define LM_TRIGGER_HYSTERESIS_DB    6.0f    /* TUNING */
+
 #endif /* SHOTDSP_SHOT_TUNING_H */

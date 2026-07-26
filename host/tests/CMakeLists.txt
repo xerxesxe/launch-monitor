@@ -8,6 +8,11 @@
 #   test_synth_xcheck    synth.c <-> synth_shot.py samplegenau (braucht python3)
 #   test_shot_analyzer   Kernlogik: Praezision, Schaetzer, Abweisungen, Cosinus
 #   test_smoke           End-to-End-Invarianten der oeffentlichen API
+#   test_lm_ring         Ringpuffer + Snapshot (Grenzen, Ueberlauf, DC)
+#   test_lm_trigger      Impact-Trigger (Warmlauf, Entprellung, Re-Arm)
+#   test_shot_json       JSON-Ausgabeformat + Trunkierungsschutz
+#   test_lm_console      serielle Kommandos + Ueberlaufschutz
+#   test_mock_chain      End-to-End: Mock -> Ring -> Analyse -> JSON
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -29,14 +34,21 @@ function(add_shot_test name)
 endfunction()
 
 add_shot_test(test_spectrogram)
+add_shot_test(test_lm_ring lmcore)
+add_shot_test(test_lm_trigger lmcore)
+add_shot_test(test_shot_json lmcore)
+add_shot_test(test_lm_console lmcore)
 add_shot_test(test_peak)
 add_shot_test(test_confidence)
 add_shot_test(test_shot_analyzer testsynth)
 add_shot_test(test_smoke testsynth)
 
-# Braucht zusätzlich die Firmware-Sicht (config.h).
+# Brauchen zusätzlich die Firmware-Sicht (config.h).
 add_shot_test(test_config_bridge)
 target_include_directories(test_config_bridge PRIVATE ${FIRMWARE_MAIN_DIR})
+
+add_shot_test(test_mock_chain lmcore)
+target_include_directories(test_mock_chain PRIVATE ${FIRMWARE_MAIN_DIR})
 
 # test_synth prüft nur die Infrastruktur, braucht shotdsp nicht.
 add_executable(test_synth test_synth.c)

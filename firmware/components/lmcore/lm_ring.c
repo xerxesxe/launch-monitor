@@ -5,11 +5,15 @@
  */
 #include "lm_ring.h"
 
+#include <stdint.h>
 #include <string.h>
 
 int lm_ring_init(lm_ring_t *r, uint16_t *buf, size_t capacity)
 {
     if (!r || !buf || capacity == 0) return -1;
+    /* Zweierpotenz erzwingen (ADR-45) — sonst bricht die Slot-Abbildung beim
+     * size_t-Überlauf nach ~30 h Laufzeit, und zwar stumm. */
+    if ((capacity & (capacity - 1)) != 0) return -1;
     r->data = buf;
     r->capacity = capacity;
     r->total = 0;
@@ -61,6 +65,7 @@ int lm_ring_window_available(const lm_ring_t *r, size_t center,
     if (pre + post == 0) return 0;
     if (pre + post > r->capacity) return 0;
     if (center < pre) return 0;                       /* vor dem Anfang */
+    if (post > SIZE_MAX - center) return 0;           /* Überlauf (NIT 6) */
     const size_t start = center - pre;
     const size_t end   = center + post;               /* exklusiv */
     if (end > r->total) return 0;                     /* noch nicht geschrieben */
@@ -91,6 +96,19 @@ int lm_ring_snapshot(const lm_ring_t *r, size_t center, size_t pre, size_t post,
         out[i] = (float)v;
         sum += (double)v;
     }
+
+    /* NACHPRÜFUNG (ADR-43): Der Schreiber lief während des Kopierens weiter.
+     * Hat er den Anfang des Fensters überschrieben, ist das Ergebnis
+     * zerrissen — dann Fehler melden statt Datenmüll als Erfolg auszugeben.
+     * Kostet einen Vergleich und stellt die Zusage aus ADR-41
+     * ("verloren, aber nicht falsch") tatsächlich her. */
+    {
+        const size_t total_after = r->total;
+        const size_t oldest_after =
+            (total_after > r->capacity) ? (total_after - r->capacity) : 0;
+        if (start < oldest_after) return -1;
+    }
+
     const float mean = (float)(sum / (double)n);
     const float inv = 1.0f / adc_full_scale;
     for (size_t i = 0; i < n; ++i)

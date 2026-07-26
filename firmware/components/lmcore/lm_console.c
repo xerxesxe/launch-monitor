@@ -22,6 +22,7 @@ void lm_console_init(lm_console_t *c)
     if (!c) return;
     c->buf[0] = '\0';
     c->len = 0;
+    c->acc_overflow = 0;
     c->overflow = 0;
 }
 
@@ -29,16 +30,16 @@ int lm_console_feed_char(lm_console_t *c, char ch)
 {
     if (!c) return 0;
 
-    /* Beginn einer neuen Zeile: das Overflow-Flag beschreibt immer die ZULETZT
-     * fertiggestellte Zeile, wird also erst beim naechsten Zeichen geloescht.
-     * Sonst bliebe es fuer immer stehen. */
-    if (c->len == 0 && c->overflow && ch != '\n') c->overflow = 0;
-
     if (ch == '\n') {
         /* Zeile fertig — evtl. abschließendes CR entfernen. */
         if (c->len > 0 && c->buf[c->len - 1] == '\r') --c->len;
         c->buf[c->len] = '\0';
         c->len = 0;
+        /* Das gemeldete Flag beschreibt GENAU diese Zeile (NIT 9). Vorher wurde
+         * es über die Zeilengrenze getragen, sodass eine leere Zeile direkt
+         * nach einer überlangen fälschlich als "zu lang" gemeldet wurde. */
+        c->overflow = c->acc_overflow;
+        c->acc_overflow = 0;
         return 1;
     }
 
@@ -47,7 +48,7 @@ int lm_console_feed_char(lm_console_t *c, char ch)
     } else {
         /* Ab hier verwerfen. Es wird NIE über den Puffer hinaus geschrieben;
          * der Rest der Zeile landet im Nichts, das Flag meldet es. */
-        c->overflow = 1;
+        c->acc_overflow = 1;
     }
     return 0;
 }

@@ -138,8 +138,16 @@ void output_task(void *arg)
             else       ESP_LOGE(TAG, "JSON-Puffer zu klein");
         }
 
-        /* 2. Konsoleneingabe. getchar() ist mit USB-Serial/JTAG
-         *    nicht-blockierend konfiguriert (siehe app_main). */
+        /* 2. Konsoleneingabe. USB-Serial/JTAG liest per Default
+         *    nicht-blockierend und liefert bei "keine Daten" -1/EWOULDBLOCK.
+         *    newlib setzt daraufhin __SERR (nicht __SEOF), und __srefill prüft
+         *    __SERR nicht — der nächste getchar() liest also wieder echt. Die
+         *    Schleife funktioniert damit dauerhaft (quellenverifiziert).
+         *
+         *    clearerr() ist reine Härtung (ADR-48): es räumt das dauerhaft
+         *    gesetzte Fehlerflag auf und macht den Code unabhängig davon, dass
+         *    IDF -1 statt 0 liefert. Käme je 0, würde newlib __SEOF setzen und
+         *    die Konsole wäre für immer tot. */
         int ch;
         while ((ch = getchar()) != EOF) {
             if (lm_console_feed_char(&s_con, (char)ch) == 1) {
@@ -150,6 +158,7 @@ void output_task(void *arg)
             }
         }
 
+        clearerr(stdin);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

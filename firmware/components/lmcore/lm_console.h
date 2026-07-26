@@ -34,7 +34,8 @@ typedef enum {
 typedef struct {
     char   buf[LM_CONSOLE_LINE_MAX];
     size_t len;
-    int    overflow;      /* Zeile war zu lang -> wird verworfen */
+    int    acc_overflow;  /* Overflow der Zeile, die gerade eingelesen wird */
+    int    overflow;      /* Overflow der zuletzt FERTIGEN Zeile */
 } lm_console_t;
 
 void lm_console_init(lm_console_t *c);

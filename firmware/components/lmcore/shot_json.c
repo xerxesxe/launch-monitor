@@ -8,8 +8,25 @@
  */
 #include "shot_json.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Nicht-endliche Floats würden als `nan`/`inf` ausgegeben — kein
+ * JSON-Zahlenliteral. Jeder Parser auf der Gegenseite bricht daran
+ * (verifiziert mit Pythons json.loads). Über den aktuellen Analysepfad ist das
+ * nicht erreichbar, aber ein Serialisierer, der die Ausgabegrenze bildet, darf
+ * sich nicht auf die Sauberkeit von fünf vorgelagerten Modulen verlassen
+ * (ADR-46). Konsequenz wie bei der Trunkierung: lieber nichts als etwas
+ * Kaputtes. */
+static int all_finite(const shot_result_t *r)
+{
+    return isfinite(r->ball_speed_ms) && isfinite(r->club_speed_ms)
+        && isfinite(r->smash) && isfinite(r->conf_ball) && isfinite(r->conf_club)
+        && isfinite(r->club_snr_db) && isfinite(r->ball_snr_db)
+        && isfinite(r->club_slope_ms_per_ms) && isfinite(r->ball_slope_ms_per_ms)
+        && isfinite(r->club_fit_quality) && isfinite(r->ball_fit_quality);
+}
 
 void lm_stats_reset(lm_stats_t *s)
 {
@@ -66,6 +83,7 @@ int shot_json_shot(char *buf, size_t n, const shot_result_t *r,
                    const shot_json_ctx_t *ctx)
 {
     if (!buf || n == 0 || !r || !ctx) return -1;
+    if (!all_finite(r)) { buf[0] = '\0'; return -1; }   /* ADR-46 */
 
     char tmp[SHOT_JSON_MAX];
     int w = snprintf(tmp, sizeof(tmp),
@@ -116,6 +134,7 @@ int shot_json_reject(char *buf, size_t n, const shot_result_t *r,
                      const shot_json_ctx_t *ctx)
 {
     if (!buf || n == 0 || !r || !ctx) return -1;
+    if (!all_finite(r)) { buf[0] = '\0'; return -1; }   /* ADR-46 */
 
     char tmp[SHOT_JSON_MAX];
     int w = snprintf(tmp, sizeof(tmp),

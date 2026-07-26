@@ -9,6 +9,14 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+# MINDESTVERSION: ESP-IDF >= v5.2. ADC_ATTEN_DB_12 existiert erst ab v5.2
+# (bzw. den Patch-Releases v5.1.3 / v5.0.5); auf v5.0-v5.0.4 und v5.1-v5.1.2
+# bricht der Build. Auf älteren Versionen heißt das Symbol ADC_ATTEN_DB_11.
+#
+# ⚠ ZIELCHIP: Diese Datei ist noch auf ESP32-S3 ausgelegt. Der tatsächlich
+# vorhandene Chip ist ein ESP32-C6 (RISC-V, single core, max 160 MHz, keine
+# Hardware-FPU). Die Anpassung steht aus — insbesondere gibt es auf dem C6
+# kein CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240.
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
@@ -38,11 +46,19 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
 
 # --- Heap-Hygiene ----------------------------------------------------------
-# Statische WLAN-TX-Puffer und weniger dynamische RX-Puffer: spart ~20 KiB und
-# vor allem den Heap-Churn, der sonst mit dem DSP-Pfad um dieselben Blöcke
-# konkurriert. Der DSP-Pfad selbst ist allokationsfrei (ADR-14).
-CONFIG_ESP_WIFI_TX_BUFFER_TYPE=0
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+# Statische WLAN-TX-Puffer gegen den Heap-Churn, der sonst mit dem DSP-Pfad um
+# dieselben Blöcke konkurriert (der DSP-Pfad selbst ist allokationsfrei, ADR-14).
+#
+# ACHTUNG (ADR-47): Hier stand vorher CONFIG_ESP_WIFI_TX_BUFFER_TYPE=0. Das ist
+# ein abgeleitetes int-Symbol OHNE prompt — kconfgen berechnet es aus der
+# Choice neu und überschreibt jede Vorgabe. Der Eintrag war also wirkungslos,
+# und zwar STILL: ESP-IDF warnt bei unbekannten oder nicht setzbaren Symbolen
+# in sdkconfig.defaults nicht (warn_assign_undef ist per Default aus). Richtig
+# ist, die Choice selbst zu setzen:
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+# RX-Puffer NICHT unter die Zahl der statischen (Default 10) drücken — der
+# IDF-Hilfetext empfiehlt ausdrücklich >= static. Vorher stand hier 8.
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 
 # --- BLE (Phase 2) ---------------------------------------------------------
 # NimBLE statt Bluedroid: spart Flash und 50-60 KiB Heap. Erst in Schritt 7

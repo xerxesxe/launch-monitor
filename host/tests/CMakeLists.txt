@@ -13,6 +13,7 @@
 #   test_shot_json       JSON-Ausgabeformat + Trunkierungsschutz
 #   test_lm_console      serielle Kommandos + Ueberlaufschutz
 #   test_mock_chain      End-to-End: Mock -> Ring -> Analyse -> JSON
+#   test_lm_ring_race    Nebenlaeufigkeit: Schreiber + Leser gleichzeitig
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -49,6 +50,16 @@ target_include_directories(test_config_bridge PRIVATE ${FIRMWARE_MAIN_DIR})
 
 add_shot_test(test_mock_chain lmcore)
 target_include_directories(test_mock_chain PRIVATE ${FIRMWARE_MAIN_DIR})
+
+# Nebenläufigkeitstest: braucht pthread (skippt sich selbst ohne).
+add_executable(test_lm_ring_race test_lm_ring_race.c)
+target_include_directories(test_lm_ring_race PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${LMCORE_DIR} ${SHOTDSP_DIR})
+target_link_libraries(test_lm_ring_race PRIVATE lmcore)
+find_package(Threads REQUIRED)
+target_link_libraries(test_lm_ring_race PRIVATE Threads::Threads)
+add_test(NAME test_lm_ring_race COMMAND test_lm_ring_race)
+set_tests_properties(test_lm_ring_race PROPERTIES TIMEOUT 180)
 
 # test_synth prüft nur die Infrastruktur, braucht shotdsp nicht.
 add_executable(test_synth test_synth.c)

@@ -89,7 +89,13 @@ int lm_trigger_feed(lm_trigger_t *t, const lm_trigger_cfg_t *cfg,
         if (!t->armed && jump_db < cfg->threshold_db - cfg->hysteresis_db)
             t->armed = 1;
 
-        if (!in_warmup && !in_cooldown && t->primed && t->armed) {
+        /* Der Hintergrund muss PLAUSIBEL sein, nicht bloß der Warmlauf
+         * abgelaufen (ADR-44). Das I2S liefert nach dem Start zunächst Nullen;
+         * mit bg_rms am Boden läge die Auslöseschwelle bei -60 dBFS, und der
+         * erste Block echtes Raumrauschen wäre ein Phantom-Schuss direkt nach
+         * dem Einschalten. */
+        if (!in_warmup && !in_cooldown && t->primed && t->armed
+            && t->bg_rms > bg_floor) {
             if (jump_db >= cfg->threshold_db) {
                 /* Trigger. Position ist die Mitte des Sub-Blocks. */
                 if (!fired && trigger_pos)
@@ -106,13 +112,21 @@ int lm_trigger_feed(lm_trigger_t *t, const lm_trigger_cfg_t *cfg,
          * Sonst zieht der Impact selbst den Hintergrund hoch und der nächste,
          * gleich laute Schlag löst nicht mehr aus. */
         if (!in_cooldown) {
-            if (!t->primed) {
-                t->bg_rms = rms;      /* erster Block: direkt übernehmen */
-                t->primed = 1;
+            if (!t->primed || t->bg_rms <= bg_floor) {
+                /* Solange der Pegel am Boden liegt (digitale Stille beim
+                 * I2S-Anlauf), direkt übernehmen und NICHT als etabliert
+                 * gelten lassen — sonst wird gegen den Boden gemessen. */
+                t->bg_rms = rms;
+                t->primed = (rms > bg_floor);
             } else {
                 t->bg_rms += alpha * (rms - t->bg_rms);
             }
-            if (t->bg_rms < 0.0f || isnan(t->bg_rms)) t->bg_rms = 0.0f;
+            if (isnan(t->bg_rms) || t->bg_rms < 0.0f) {
+                /* NaN/negativ: Hintergrund neu aufbauen lassen, statt ihn auf
+                 * 0 zu setzen (das wäre genau der überempfindliche Zustand). */
+                t->bg_rms = 0.0f;
+                t->primed = 0;
+            }
         }
     }
 

@@ -32,11 +32,26 @@ extern "C" {
 
 typedef struct {
     uint16_t *data;        /* vom Aufrufer bereitgestellt, capacity Elemente */
-    size_t    capacity;
-    size_t    total;       /* monoton: insgesamt geschriebene Samples */
+    size_t    capacity;    /* MUSS Zweierpotenz sein, siehe ADR-45 */
+    /* Monoton: insgesamt geschriebene Samples.
+     *
+     * NEBENLÄUFIGKEIT (ADR-43): Genau EIN Schreiber (sampler_task) und genau
+     * EIN Leser (dsp_task). `volatile` ist hier notwendig UND ausreichend:
+     *  - notwendig, weil dsp_task in einer Warteschleife auf Wachstum pollt.
+     *    Ohne volatile zieht der Optimierer den Ladevorgang aus der Schleife
+     *    (mit -flto reproduzierbar) und die Schleife hängt für immer.
+     *  - ausreichend, weil ein ausgerichteter 32-bit-Zugriff auf ESP32 atomar
+     *    ist und beide Tasks auf demselben Kern laufen (auf dem C6 gibt es nur
+     *    einen). Es kann also kein halb sichtbarer Wert entstehen. */
+    volatile size_t total;
 } lm_ring_t;
 
-/* Rückgabe 0 bei Erfolg. capacity muss > 0 sein. */
+/* Rückgabe 0 bei Erfolg.
+ * capacity muss > 0 UND eine ZWEIERPOTENZ sein (ADR-45): Nur dann bleibt die
+ * Slot-Abbildung `total % capacity` über den size_t-Überlauf hinweg konsistent
+ * (2^32 mod capacity == 0). Bei 40 kHz läuft ein 32-bit-`total` nach knapp
+ * 30 Betriebsstunden über — mit anderer Kapazität lieferte der Snapshot danach
+ * still falsche Daten. */
 int lm_ring_init(lm_ring_t *r, uint16_t *buf, size_t capacity);
 
 /* Block anhängen. Läuft über (überschreibt Ältestes). Rückgabe 0 bei Erfolg. */
@@ -60,6 +75,11 @@ int lm_ring_window_available(const lm_ring_t *r, size_t center, size_t pre, size
  * Rückgabe 0 bei Erfolg, <0 wenn das Fenster nicht (mehr) verfügbar ist oder
  * die Argumente unbrauchbar sind. Ein Fehler ist damit vom Ergebnis
  * unterscheidbar — kein stiller Datenmüll. */
+/* WICHTIG: Prüft die Verfügbarkeit VOR und NACH dem Kopieren (ADR-43). Wird der
+ * Leser mitten im Kopieren verdrängt und überschreibt der Schreiber dabei den
+ * Anfang des Fensters, schlägt der Aufruf fehl — statt ein zerrissenes Fenster
+ * als Erfolg zu melden. Genau das war vorher der Fall und ist der schlimmste
+ * Fehlermodus für ein Messgerät: eine plausibel aussehende Falschmessung. */
 int lm_ring_snapshot(const lm_ring_t *r, size_t center, size_t pre, size_t post,
                      float adc_full_scale, float *out, size_t out_len,
                      size_t *impact_index);

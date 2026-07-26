@@ -72,6 +72,7 @@ size_t mock_total_samples(const mock_cfg_t *cfg, float pre_ms, float post_ms)
     if (!cfg || cfg->sample_rate_hz <= 0.0f) return 0;
     const double n = ((double)pre_ms + (double)post_ms) / 1000.0
                    * (double)cfg->sample_rate_hz;
+    if (!(n > 0.0)) return 0;            /* negativ/NaN -> 0, nicht 1,8e19 */
     return (size_t)(n + 0.5);
 }
 
@@ -94,12 +95,15 @@ int mock_fill(mock_state_t *st, const mock_cfg_t *cfg, size_t impact_index,
     const double bt0 = cfg->ball_start_ms;
     const double bt1 = bt0 + (double)cfg->ball_duration_ms;
     const double noise_a = (double)cfg->noise_rms * 1.7320508075688772;
-    /* Halbe Skala als Aussteuerungsreserve; der Bias liegt nicht in der Mitte,
-     * also am kleineren Abstand zum Rand orientieren, damit nichts klemmt. */
-    const double headroom = ((double)cfg->adc_bias_code
-        < (double)cfg->adc_full_scale - (double)cfg->adc_bias_code)
-        ? (double)cfg->adc_bias_code
-        : (double)cfg->adc_full_scale - 1.0 - (double)cfg->adc_bias_code;
+    /* Aussteuerungsreserve: kleinerer Abstand des Arbeitspunkts zu den beiden
+     * Schienen, damit nichts klemmt. Vergleich und Zweig nutzen dieselbe Formel
+     * (NIT 8), und ein Arbeitspunkt außerhalb des Bereichs ergibt 0 statt einer
+     * negativen Reserve (die das Signal invertiert hätte). */
+    double head_lo = (double)cfg->adc_bias_code;
+    double head_hi = (double)cfg->adc_full_scale - 1.0 - (double)cfg->adc_bias_code;
+    if (head_lo < 0.0) head_lo = 0.0;
+    if (head_hi < 0.0) head_hi = 0.0;
+    const double headroom = (head_lo < head_hi) ? head_lo : head_hi;
 
     for (size_t i = 0; i < n; ++i, ++st->pos) {
         const double t = ((double)st->pos - (double)impact_index) * dt_ms;
@@ -125,8 +129,9 @@ int mock_fill(mock_state_t *st, const mock_cfg_t *cfg, size_t impact_index,
             v += amp * sin(st->ph_ball);
         }
 
-        /* Impact-Knack. */
-        if (t >= 0.0 && t <= (double)cfg->impact_ms) {
+        /* Impact-Knack. impact_ms > 0 ist Pflicht: sonst exp(-0/0) = NaN, und
+         * die Klemmung unten fängt NaN nicht (NIT 7). */
+        if (t >= 0.0 && cfg->impact_ms > 0.0f && t <= (double)cfg->impact_ms) {
             const double r = urand(&st->rng);
             if (cfg->impact_amp != 0.0f) {
                 const double env = exp(-t / ((double)cfg->impact_ms * 0.33));
@@ -166,8 +171,10 @@ int mock_fill_mic(mock_state_t *st, const mock_cfg_t *cfg, size_t impact_index,
         const double t = ((double)st->pos - (double)impact_index) * dt_ms;
         double v = noise_a * urand(&st->rng);
 
-        /* Knack: schneller Anstieg, exponentieller Abfall. */
-        if (cfg->mic_impact_amp != 0.0f && t >= 0.0
+        /* Knack: schneller Anstieg, exponentieller Abfall.
+         * mic_impact_ms > 0 ist Pflicht (NIT 7, sonst NaN im Mikrofonstrom —
+         * was direkt in den überempfindlichen Trigger-Zustand führte). */
+        if (cfg->mic_impact_amp != 0.0f && t >= 0.0 && cfg->mic_impact_ms > 0.0f
             && t <= (double)cfg->mic_impact_ms) {
             const double env = exp(-t / ((double)cfg->mic_impact_ms * 0.3));
             v += (double)cfg->mic_impact_amp * env * urand(&st->rng);

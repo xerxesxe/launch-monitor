@@ -96,8 +96,14 @@ void lm_console_dispatch(const char *line)
         print_cfg();
         break;
     case LM_CMD_MOCK:
+#if LM_MOCK_ADC
         g_app.mock_requested = 1;
         printf("# mock: Schuss angefordert\n");
+#else
+        /* Ehrlich bleiben: im Hardware-Build liest niemand das Flag — die
+         * alte Antwort "Schuss angefordert" versprach etwas, das nie kam. */
+        printf("# mock: nur im MOCK_ADC-Build verfuegbar (-DLM_MOCK_ADC=1)\n");
+#endif
         fflush(stdout);
         break;
     case LM_CMD_DUMP:

@@ -7,7 +7,7 @@ ist, und welche Entscheidungen schon gefallen sind.
 Reihenfolge zum Einlesen:
 1. **dieses Dokument** — Stand und offene Aufgaben
 2. [`hardware-aufbau.md`](hardware-aufbau.md) — der Aufbau am Gerät, **ist jetzt dran**
-3. [`entscheidungen.md`](entscheidungen.md) — 54 ADRs mit Messungen, das „Warum"
+3. [`entscheidungen.md`](entscheidungen.md) — 56 ADRs mit Messungen, das „Warum"
 4. [`bedienung.md`](bedienung.md) — Flashen, Konsole, Ausgabeformat
 5. [`uebergabe.md`](uebergabe.md) — die *ursprüngliche* Beschreibung, historisch
 
@@ -24,6 +24,7 @@ Reihenfolge zum Einlesen:
 | 4. ESP-IDF: Tasks, `MOCK_ADC`, Serial-JSON | ✅ host-verifiziert, IDF-Anbindung ungetestet |
 | 4b. Zweiter Review + Fixes | ✅ ADR-43…50, ein Blocker |
 | 4c. Board festlegen + Frame-Culling | ✅ ADR-51…54 |
+| 4d. Dritter Review: Trigger-Jitter + IDF-Härtung | ✅ ADR-55/56 |
 | **5. Hardware-Bring-up** | ⏭️ **als Nächstes, Anleitung liegt bereit** |
 | 6. MQTT + HA-Discovery | offen |
 | 7. BLE-Skelett | offen |
@@ -169,18 +170,21 @@ für die 24-Bit-Extraktion, `SOC_ADC_DIGI_RESULT_BYTES`, Aufrufreihenfolge
 `new_handle → config → start`, Partitionstabelle nachgerechnet, alle
 Kconfig-Namen außer dem einen unten.
 
+**Erledigt am 26.07. abends (ADR-55/56)** — vorher hier als offen gelistet:
+`i2s_channel_read`-Timeout (ms, jetzt 1000), `adc_continuous_read`
+(`ADC_MAX_DELAY`), `g_app.stats` (`_Atomic`), `debug_mode`/`mock_requested`
+(`volatile`), `xTaskCreatePinnedToCore` (Rückgabewerte geprüft, Abbruch statt
+Teilstart), Mock-Pacing (exakt 6,4 ms via Fehlerakkumulator). Dazu der
+Trigger-Jitter-Fix: die Impact-Position nutzt jetzt die von `lm_trigger_feed`
+gelieferte Position statt einer Pauschal-Latenz — bis zu 16 ms Jitter weniger
+(ADR-55).
+
 **Noch offen / zu beachten:**
 
 | Punkt | Was tun |
 |---|---|
 | **IDF-Version ≥ 5.2** | `ADC_ATTEN_DB_12` existiert davor nicht (heißt `ADC_ATTEN_DB_11`). Auf v5.0–5.0.4 und v5.1–5.1.2 bricht der Build. |
-| `i2s_channel_read(..., portMAX_DELAY)` | Timeout ist **Millisekunden**, nicht Ticks — `0xFFFFFFFF` läuft in `pdMS_TO_TICKS` über (≈71 min statt unendlich). Auf `1000` ändern. |
-| `adc_continuous_read(..., portMAX_DELAY)` | Funktioniert nur numerisch zufällig. Sauber ist `ADC_MAX_DELAY`. |
-| `g_app.stats` | Nicht-atomare `++` aus drei Tasks → verlorene Zählungen. `_Atomic uint32_t` oder Spinlock. Betrifft genau die Diagnosezahlen, denen man trauen will. |
-| `debug_mode`, `mock_requested` | Cross-Task geteilt, nicht `volatile`. Mit LTO würde `sampler_task` die Mock-Anforderung nie sehen. |
-| `xTaskCreatePinnedToCore` | Rückgabewert ungeprüft — bei Heap-Mangel läuft die Firmware „gebootet" weiter, aber ohne DSP-Task. |
 | USB-Serial/JTAG ohne PC | Verwirft Ausgabe nach einmalig ~50 ms. JSON-Zeilen gehen im Betrieb ohne PC **still verloren** — Argument für MQTT/BLE. |
-| Mock-Sampler | `(256*1000)/40000` ist Integer-Division → 6 statt 6,4 ms, läuft 6,7 % zu schnell. Nur `LM_MOCK_ADC=1`. |
 | `sdkconfig.defaults` | Nach dem ersten Build ins **erzeugte** `sdkconfig` schauen, nicht in die `.defaults`. Eine wirkungslose Zeile sieht aus wie eine wirksame (ADR-47). |
 
 ---
@@ -239,11 +243,13 @@ echte Schläge gegen einen Range-Monitor.
 
 1. **Zirkularität** — siehe oben. Echte Messung gegen Referenz nötig.
 2. **Trigger-Jitter** — alle Fenster sind relativ zum *exakten* Impact-Index
-   gerechnet. Das Mikrofon liefert ihn mit Latenz und Jitter
-   (`TRIGGER_LATENCY_MS` = 4 ms angenommen). Das Schlägerfenster endet bei
-   −3 ms, hat also wenig Rand. Symptom bei zu viel Jitter: `club_frames`
-   schwankt stark von Schlag zu Schlag — und weil das Culling jetzt genau diese
-   Frames rechnet, sieht man es direkt an `fft_frames`.
+   gerechnet. Der größte Anteil (bis 16 ms Blockraster) ist seit ADR-55
+   herausgerechnet; übrig bleiben Sub-Block-Raster (±1 ms), Uhren-Drift
+   zwischen Mikrofon- und ADC-Takt und die Restlatenz `TRIGGER_LATENCY_MS`
+   (2 ms angenommen, TUNING). Das Schlägerfenster endet bei −3 ms, hat also
+   wenig Rand. Symptom bei zu viel Restjitter: `club_frames` schwankt von
+   Schlag zu Schlag — und weil das Culling genau diese Frames rechnet, sieht
+   man es direkt an `fft_frames`.
 3. **Das reale Chirp-Profil** — `club_curv` ist eine plausible Annahme, kein
    gemessenes Profil. `plot_spectrogram.py --profile` liefert genau diese Kurve
    aus echten Aufnahmen.

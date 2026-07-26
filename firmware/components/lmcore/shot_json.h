@@ -33,18 +33,26 @@ extern "C" {
 
 /* Laufzeitzähler. Die Spec verlangt, Fehlauslösungen zu zählen; hier sind es
  * alle Ereignisklassen, damit sich Trigger-Schwellen am Aufbau bewerten
- * lassen. */
+ * lassen.
+ *
+ * _Atomic (ADR-56): Auf die Zähler schreiben DREI Tasks — trigger_task
+ * (triggers, queue_dropped), dsp_task (snapshot_missed, queue_dropped,
+ * lm_stats_count) und output_task (stats reset per Konsole). Ein plain `++`
+ * ist Load-Modify-Store; wird es unterbrochen, verschwinden Zählungen — und
+ * zwar genau in den Diagnosezahlen, mit denen man am Aufbau Trigger-Schwellen
+ * bewertet. `queue_dropped` hat sogar zwei Schreiber-Tasks. Auf Xtensa und
+ * dem Host sind 32-bit-Atomics lock-frei, der `++` kostet praktisch nichts. */
 typedef struct {
-    uint32_t triggers;          /* Impact-Trigger insgesamt */
-    uint32_t shots_valid;       /* gültige Messungen */
-    uint32_t rejects_total;
-    uint32_t rej_no_ball;
-    uint32_t rej_inconsistent;
-    uint32_t rej_harmonic;
-    uint32_t rej_phantom;
-    uint32_t rej_other;
-    uint32_t snapshot_missed;   /* Fenster war überschrieben (zu langsam) */
-    uint32_t queue_dropped;     /* Ausgabe-Queue voll */
+    _Atomic uint32_t triggers;          /* Impact-Trigger insgesamt */
+    _Atomic uint32_t shots_valid;       /* gültige Messungen */
+    _Atomic uint32_t rejects_total;
+    _Atomic uint32_t rej_no_ball;
+    _Atomic uint32_t rej_inconsistent;
+    _Atomic uint32_t rej_harmonic;
+    _Atomic uint32_t rej_phantom;
+    _Atomic uint32_t rej_other;
+    _Atomic uint32_t snapshot_missed;   /* Fenster war überschrieben (zu langsam) */
+    _Atomic uint32_t queue_dropped;     /* Impact-/Ergebnis-Queue voll */
 } lm_stats_t;
 
 void lm_stats_reset(lm_stats_t *s);

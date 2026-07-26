@@ -1138,6 +1138,80 @@ Zwei Nebenbefunde, die dabei mit erledigt wurden:
 
 ---
 
+# Dritter Review (26.07.2026, abends) — ADR-55 und ADR-56
+
+## ADR-55 — Impact-Position aus der Trigger-Position, nicht aus einer Pauschal-Latenz
+
+Der schwerste Befund dieses Durchgangs, und er lag im Zusammenspiel zweier
+korrekter Bausteine. `lm_trigger_feed()` liefert die Trigger-Position im
+Mikrofonstrom auf ein RMS-Sub-Block-Zentrum genau (±1 ms, host-getestet).
+`trigger_task` hat diesen Wert entgegengenommen — **und ignoriert**: Die
+Impact-Position im Ring wurde als „aktueller Ring-Stand minus fixe 4 ms"
+geschätzt, gemessen also vom *Blockende*.
+
+Der Impact kann aber irgendwo im 256-Sample-Block liegen. Bei 16 kHz sind das
+**bis zu 16 ms Fehler, je nachdem wo im Block er fällt** — echter Jitter, kein
+konstanter Offset, den man wegkalibrieren könnte. Zur Einordnung: Das
+Schlägerfenster endet 3 ms vor dem Impact. Ein um 12 ms zu spät gesetzter
+Impact schiebt Schlägerenergie ins Ballfenster; ein zu früher kostet
+Ball-Stützstellen. Das ist exakt das Symptom „`club_frames` schwankt von Schlag
+zu Schlag", das als offene Bring-up-Sorge dokumentiert war — ein Teil davon
+war schlicht dieser weggeworfene Messwert.
+
+Jetzt: `behind = lm_trigger_elapsed() − pos` (neuer Accessor, beide auf
+derselben Zeitachse — der Test hält das fest) wird in ADC-Samples umgerechnet
+und zusätzlich zur Restlatenz abgezogen. `TRIGGER_LATENCY_MS` bedeutet damit
+etwas anderes als vorher: nur noch Schalllaufzeit + I2S-DMA-Pufferung (2 ms
+statt 4, TUNING), nicht mehr „irgendwas mit Block".
+
+Restfehler: Sub-Block-Raster (±1 ms), Uhren-Drift zwischen Mikrofon- und
+ADC-Takt (unabhängige Clocks, über die kurze Blockdauer vernachlässigbar) und
+die Restlatenz selbst. Aus bis zu 16 ms Jitter werden ~±1–2 ms.
+
+## ADR-56 — Härtung der IDF-Anbindung (die offenen Punkte aus dem zweiten Review)
+
+Sechs dokumentierte Punkte aus `STATUS.md`, jetzt umgesetzt statt nur notiert:
+
+1. **`i2s_channel_read`: 1000 statt `portMAX_DELAY`.** Der Parameter heißt
+   `timeout_ms` — Millisekunden, keine Ticks. `portMAX_DELAY` (0xFFFFFFFF)
+   läuft in der internen `pdMS_TO_TICKS`-Umrechnung über: ~71 Minuten statt
+   unendlich. 1000 ms genügen: bei 16 kHz kommt ein Block alle 16 ms; ein
+   Timeout heißt „I2S ist tot".
+2. **`adc_continuous_read`: `ADC_MAX_DELAY` statt `portMAX_DELAY`.** Gleicher
+   Parameter-Typ; `ADC_MAX_DELAY` ist der dokumentierte Sonderwert für
+   „unbegrenzt". Dass `portMAX_DELAY` denselben Zahlenwert hat, ist ein
+   Implementierungsdetail, auf das man nicht baut.
+3. **`lm_stats_t`-Felder sind `_Atomic uint32_t`.** Drei Tasks schreiben die
+   Zähler (`queue_dropped` hat sogar zwei Schreiber), und ein unterbrochenes
+   `++` verliert Zählungen — ausgerechnet in den Diagnosezahlen, mit denen am
+   Aufbau Trigger-Schwellen bewertet werden. 32-bit-Atomics sind auf Xtensa
+   und dem Host lock-frei. `lm_stats_reset()` setzt feldweise statt `memset`
+   (memset auf Atomics umgeht die Atomik).
+4. **`debug_mode`/`mock_requested` sind `volatile`.** Geschrieben von
+   `output_task`, gelesen in Endlosschleifen anderer Tasks — ohne `volatile`
+   darf LTO den Ladevorgang aus der Schleife ziehen (derselbe Effekt wie in
+   ADR-43 beim Ringpuffer), und der Sampler sähe eine Mock-Anforderung nie.
+5. **`xTaskCreatePinnedToCore`-Rückgabewerte werden geprüft.** Scheitert eine
+   Anlage, bricht der Boot mit klarer Meldung ab statt „gebootet, aber ohne
+   DSP-Task" weiterzulaufen — ein Zustand, dessen einziges Symptom ewiges
+   Schweigen gewesen wäre.
+6. **Mock-Pacing exakt.** `(256·1000)/40000` ist Integer-Division: 6 statt
+   6,4 ms, der Mock lief 6,7 % zu schnell — für ein *Frequenz*messgerät ein
+   6,7-%-Skalenfehler im einzigen Betriebsmodus, der vor der Hardware existiert.
+   Jetzt ein Zehntel-ms-Fehlerakkumulator mit `vTaskDelayUntil`: die Tick-Folge
+   6,6,7,6,7 ergibt exakt 32 ms pro 5 Blöcke.
+
+Dazu aus demselben Durchgang: Das Mock-Mikrofon bekam eine **eigene cfg-Kopie
+mit der Mikrofonrate** — `mock_fill_mic` leitet die Zeit pro Sample aus
+`cfg->sample_rate_hz` ab, und mit der ADC-Rate (40 kHz) im Feld dauerte der
+Klick 7,5 statt 3 ms, konsumiert mit 16 kHz. Der Host-Test hatte das nie
+gesehen, weil er beide Kanäle mit derselben Rate fährt — der Fehler existierte
+nur in der Firmware-Verdrahtung. Und das `mock`-Kommando antwortet im
+Hardware-Build jetzt ehrlich („nur im MOCK_ADC-Build"), statt einen Schuss zu
+versprechen, den niemand auslöst.
+
+---
+
 ## Offene Punkte nach Schritt 4
 
 Zusätzlich zu den Punkten oben:

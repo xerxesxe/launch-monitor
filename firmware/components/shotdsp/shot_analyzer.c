@@ -294,15 +294,12 @@ typedef struct {
     int   best_bin;
 } window_stats_t;
 
-/* Sammelt die gültigen Peaks eines Zeitfensters in die Scratch-Arrays.
- * Ein Frame zählt nur, wenn er VOLLSTÄNDIG im Fenster liegt (ADR-5) — die
- * Frame-Mitte allein würde bei 25,6 ms Framebreite Schlägerenergie von vor
- * dem Impact ins Ballfenster lassen. */
 /* Liegt ein Frame VOLLSTÄNDIG im Fenster [w0, w1]? Beide Zeiten relativ zum
- * Impact. Diese Bedingung muss mit der in collect_window() Zeichen für Zeichen
- * übereinstimmen — sonst rechnet die Vorauswahl (ADR-54) einen Frame nicht, den
- * collect_window haben will, und das Ergebnis ändert sich stillschweigend.
- * Deshalb genau EINE Funktion, von beiden Seiten benutzt. */
+ * Impact. Vollständig, nicht nur die Frame-Mitte (ADR-5): die Mitte allein
+ * würde bei 25,6 ms Framebreite Schlägerenergie von vor dem Impact ins
+ * Ballfenster lassen. Genau EINE Funktion für Vorauswahl (ADR-54) UND
+ * collect_window — zwei Kopien derselben Ungleichung könnten auseinanderlaufen,
+ * und dann fehlen der Regression stumm Stützstellen. */
 static int frame_in_window(float f_start, float frame_len, float w0, float w1)
 {
     const float f_end = f_start + frame_len;
@@ -341,6 +338,7 @@ static int select_frames(int n_total, int hop, float fs,
     return want;
 }
 
+/* Sammelt die gültigen Peaks eines Zeitfensters in die Scratch-Arrays. */
 static void collect_window(const sg_spectrogram_t *sg, const shot_config_t *cfg,
                            shot_scratch_t *scratch, float impact_ms,
                            float frame_len, float bin_hz,

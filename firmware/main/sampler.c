@@ -53,8 +53,16 @@ void sampler_task(void *arg)
     g_mock_shot_active = 0;
 
     static uint16_t blk[SAMPLER_BLOCK];
-    const TickType_t period = pdMS_TO_TICKS(
-        (SAMPLER_BLOCK * 1000) / LM_ADC_SAMPLE_RATE_HZ);
+
+    /* Pacing: 256 Samples @ 40 kHz sind 6,4 ms — KEIN ganzes Tick-Vielfaches.
+     * Die naive Integer-Division ((256*1000)/40000 = 6) lief 6,7 % zu schnell;
+     * fuer ein Frequenzmessgeraet hiesse das 6,7 % Skalenfehler im Mock.
+     * Stattdessen ein Zehntel-ms-Fehlerakkumulator mit vTaskDelayUntil:
+     * die Tick-Folge 6,6,7,6,7 ergibt exakt 32 ms pro 5 Bloecke. */
+    TickType_t last_wake = xTaskGetTickCount();
+    uint32_t acc_tenth_ms = 0;
+    const uint32_t block_tenth_ms =
+        (uint32_t)((uint64_t)SAMPLER_BLOCK * 10000u / LM_ADC_SAMPLE_RATE_HZ);
 
     ESP_LOGI(TAG, "MOCK_ADC aktiv: kein Radar noetig, 'mock' auf der Konsole "
                   "loest einen Schuss aus");
@@ -84,7 +92,10 @@ void sampler_task(void *arg)
             g_mock_impact_pos = (size_t)-1;
         }
 
-        vTaskDelay(period > 0 ? period : 1);
+        acc_tenth_ms += block_tenth_ms;
+        TickType_t d = pdMS_TO_TICKS(acc_tenth_ms / 10u);
+        acc_tenth_ms %= 10u;
+        vTaskDelayUntil(&last_wake, d > 0 ? d : 1);
     }
 }
 
@@ -135,8 +146,12 @@ void sampler_task(void *arg)
 
     for (;;) {
         uint32_t got = 0;
+        /* ADC_MAX_DELAY, nicht portMAX_DELAY: der Parameter ist timeout_ms,
+         * und ADC_MAX_DELAY ist der dokumentierte Sonderwert fuer "unbegrenzt".
+         * portMAX_DELAY hat zufaellig denselben Zahlenwert — sich darauf zu
+         * verlassen hiesse, auf ein Implementierungsdetail zu bauen. */
         const esp_err_t err = adc_continuous_read(s_adc, raw, sizeof(raw),
-                                                  &got, portMAX_DELAY);
+                                                  &got, ADC_MAX_DELAY);
         if (err != ESP_OK || got == 0) continue;
 
         size_t n = 0;

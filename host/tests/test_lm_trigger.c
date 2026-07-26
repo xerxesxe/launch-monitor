@@ -93,6 +93,17 @@ int main(void)
         double blk_start = FS * 0.5;
         T_CHECK(pos >= blk_start + 64 && pos <= blk_start + 200,
                 "Trigger-Position trifft den Knack");
+
+        /* elapsed und pos liegen auf DERSELBEN Zeitachse (ADR-55): ihre
+         * Differenz ist der Abstand des Impacts zum Blockende — genau die
+         * Groesse, mit der trigger_task die Ring-Position korrigiert. Der
+         * Knack beginnt bei Sample 100 von 256, der Abstand muss also
+         * zwischen 56 (Knack-Ende) und 156 (Knack-Anfang) Samples liegen. */
+        const double elapsed = lm_trigger_elapsed(&t);
+        T_NEAR(elapsed, blk_start + 256.0, 0.5, "elapsed == gespeiste Samples");
+        const double behind = elapsed - pos;
+        T_CHECK(behind >= 56.0 && behind <= 156.0,
+                "elapsed - pos = Abstand des Impacts zum Blockende");
     }
 
     /* --- 4. Entprellung: zweiter Knack direkt danach wird geschluckt --- */

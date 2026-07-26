@@ -71,6 +71,16 @@ int lm_trigger_feed(lm_trigger_t *t, const lm_trigger_cfg_t *cfg,
 /* Aktueller Hintergrund-RMS (Diagnose/Tuning). */
 float lm_trigger_background(const lm_trigger_t *t);
 
+/* Bisher gespeiste Samples seit init — dieselbe Zeitachse wie trigger_pos.
+ *
+ * Wozu (ADR-55): Der Aufrufer verarbeitet blockweise. Der Trigger kann
+ * IRGENDWO im Block liegen; erst `elapsed - trigger_pos` sagt, wie viele
+ * Samples zwischen Impact und Blockende liegen. Wer das ignoriert und die
+ * Impact-Zeit vom Blockende aus schätzt, baut sich bis zu eine volle
+ * Blocklänge Jitter ein — bei 256 Samples @ 16 kHz sind das 16 ms, mehr als
+ * der gesamte Abstand zwischen Schlägerfenster-Ende (-3 ms) und Impact. */
+double lm_trigger_elapsed(const lm_trigger_t *t);
+
 #ifdef __cplusplus
 }
 #endif

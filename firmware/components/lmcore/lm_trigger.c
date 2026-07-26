@@ -42,6 +42,11 @@ float lm_trigger_background(const lm_trigger_t *t)
     return t ? t->bg_rms : 0.0f;
 }
 
+double lm_trigger_elapsed(const lm_trigger_t *t)
+{
+    return t ? t->elapsed_samples : 0.0;
+}
+
 int lm_trigger_feed(lm_trigger_t *t, const lm_trigger_cfg_t *cfg,
                     const float *samples, size_t n, double *trigger_pos)
 {

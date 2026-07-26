@@ -27,12 +27,19 @@ typedef struct {
     uint32_t ts_ms;
 } lm_impact_evt_t;
 
-/* Laufzeitzustand, den mehrere Tasks brauchen. */
+/* Laufzeitzustand, den mehrere Tasks brauchen.
+ *
+ * debug_mode/mock_requested sind volatile (ADR-56): output_task schreibt sie,
+ * sampler_task/dsp_task lesen sie in Endlosschleifen. Ohne volatile darf der
+ * Optimierer den Ladevorgang aus der Schleife ziehen (mit LTO real passiert,
+ * vgl. ADR-43 fuer denselben Effekt beim Ringpuffer) — dann saehe der Sampler
+ * eine Mock-Anforderung schlicht nie. Fuer diese Flags reicht volatile:
+ * Ein-Wort-Zugriffe, und es haengt keine Datenstruktur an ihnen. */
 typedef struct {
-    lm_ring_t   ring;
-    lm_stats_t  stats;
-    int         debug_mode;      /* per Konsole umschaltbar */
-    int         mock_requested;  /* Konsole hat einen Mock-Schuss angefordert */
+    lm_ring_t    ring;
+    lm_stats_t   stats;
+    volatile int debug_mode;      /* per Konsole umschaltbar */
+    volatile int mock_requested;  /* Konsole hat einen Mock-Schuss angefordert */
 } lm_app_t;
 
 extern lm_app_t g_app;

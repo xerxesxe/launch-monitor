@@ -31,7 +31,13 @@ static int all_finite(const shot_result_t *r)
 void lm_stats_reset(lm_stats_t *s)
 {
     if (!s) return;
-    memset(s, 0, sizeof(*s));
+    /* Feldweise statt memset: die Felder sind _Atomic, und memset auf Atomics
+     * umgeht die Atomik (formal undefiniert). Ein Reset, waehrend andere Tasks
+     * zaehlen, bleibt so pro Feld sauber. */
+    s->triggers = 0; s->shots_valid = 0; s->rejects_total = 0;
+    s->rej_no_ball = 0; s->rej_inconsistent = 0; s->rej_harmonic = 0;
+    s->rej_phantom = 0; s->rej_other = 0;
+    s->snapshot_missed = 0; s->queue_dropped = 0;
 }
 
 void lm_stats_count(lm_stats_t *s, const shot_result_t *r)

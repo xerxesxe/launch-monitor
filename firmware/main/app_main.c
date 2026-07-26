@@ -31,6 +31,7 @@
 #include "nvs_flash.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 static const char *TAG = "app";
 
@@ -101,17 +102,30 @@ void app_main(void)
      * sampler_task und dsp_task MÜSSEN auf demselben Kern bleiben — die
      * Barrierefreiheit des Ringpuffers hängt daran (ADR-43/53, ausführlich in
      * lm_ring.h). Wer sie trennt, muss dort zuerst Release-/Acquire-Barrieren
-     * einbauen. */
-    xTaskCreatePinnedToCore(sampler_task, "sampler", 4096, NULL,
-                            LM_PRIO_SAMPLER, NULL, LM_CORE_DSP);
-    xTaskCreatePinnedToCore(trigger_task, "trigger", 4096, NULL,
-                            LM_PRIO_TRIGGER, NULL, LM_CORE_DSP);
-    /* dsp_task braucht mehr Stack: shot_analyze arbeitet mit statischen
-     * Puffern, aber die Aufrufkette selbst ist tiefer. */
-    xTaskCreatePinnedToCore(dsp_task, "dsp", 8192, NULL,
-                            LM_PRIO_DSP, NULL, LM_CORE_DSP);
-    xTaskCreatePinnedToCore(output_task, "output", 4096, NULL,
-                            LM_PRIO_OUTPUT, NULL, LM_CORE_NET);
+     * einbauen.
+     *
+     * Rückgabewerte werden geprüft (ADR-56): scheitert eine Anlage (Heap),
+     * liefe die Firmware sonst „gebootet" weiter — nur eben ohne DSP- oder
+     * Sampler-Task, und das einzige Symptom wäre ewiges Schweigen. Abbruch mit
+     * klarer Meldung ist diagnostizierbar, ein stiller Teilstart nicht. */
+    struct { TaskFunction_t fn; const char *name; uint32_t stack;
+             UBaseType_t prio; BaseType_t core; } tasks[] = {
+        { sampler_task, "sampler", 4096, LM_PRIO_SAMPLER, LM_CORE_DSP },
+        { trigger_task, "trigger", 4096, LM_PRIO_TRIGGER, LM_CORE_DSP },
+        /* dsp_task braucht mehr Stack: shot_analyze arbeitet mit statischen
+         * Puffern, aber die Aufrufkette selbst ist tiefer. */
+        { dsp_task,     "dsp",     8192, LM_PRIO_DSP,     LM_CORE_DSP },
+        { output_task,  "output",  4096, LM_PRIO_OUTPUT,  LM_CORE_NET },
+    };
+    for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); ++i) {
+        if (xTaskCreatePinnedToCore(tasks[i].fn, tasks[i].name, tasks[i].stack,
+                                    NULL, tasks[i].prio, NULL,
+                                    tasks[i].core) != pdPASS) {
+            ESP_LOGE(TAG, "Task '%s' nicht anlegbar (Heap?) — Abbruch",
+                     tasks[i].name);
+            abort();
+        }
+    }
 
     log_resources("tasks gestartet");
 

@@ -30,8 +30,11 @@ cat > "$STUB/freertos/FreeRTOS.h" <<'EOF'
 #include <stddef.h>
 typedef uint32_t TickType_t;
 typedef int BaseType_t;
+typedef unsigned int UBaseType_t;
 #define pdTRUE  1
 #define pdFALSE 0
+#define pdPASS  1
+#define pdFAIL  0
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 #define portMAX_DELAY ((TickType_t)0xFFFFFFFFu)
 #define configMAX_PRIORITIES 25
@@ -45,6 +48,8 @@ cat > "$STUB/freertos/task.h" <<'EOF'
 typedef void *TaskHandle_t;
 typedef void (*TaskFunction_t)(void *);
 void vTaskDelay(TickType_t t);
+void vTaskDelayUntil(TickType_t *prev_wake, TickType_t increment);
+TickType_t xTaskGetTickCount(void);
 void vTaskDelete(TaskHandle_t h);
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name,
                                    uint32_t stack, void *arg, unsigned prio,
@@ -139,6 +144,7 @@ cat > "$STUB/esp_adc/adc_continuous.h" <<'EOF'
 #include <stdint.h>
 #include "esp_err.h"
 #define SOC_ADC_DIGI_RESULT_BYTES 4
+#define ADC_MAX_DELAY 0xFFFFFFFFu
 typedef void *adc_continuous_handle_t;
 typedef enum { ADC_UNIT_1 = 0, ADC_UNIT_2 = 1 } adc_unit_t;
 typedef enum { ADC_CHANNEL_0 = 0 } adc_channel_t;

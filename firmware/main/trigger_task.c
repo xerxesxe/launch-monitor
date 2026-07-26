@@ -32,22 +32,33 @@ static const char *TAG = "trigger";
 
 #define MIC_BLOCK 256
 
-/* Latenz zwischen physischem Impact und dem Moment, in dem lm_trigger ihn
- * meldet: ein halber I2S-Block (Pufferung) plus ein halber RMS-Sub-Block
- * (Erkennungsraster). In ADC-Samples umgerechnet. TUNING am Aufbau. */
-#define TRIGGER_LATENCY_MS   4.0f
+/* Restlatenz zwischen physischem Impact und dem letzten Sample des Blocks,
+ * in dem er erkannt wurde: Schalllaufzeit zum Mikrofon (~1 m ≈ 3 ms weniger,
+ * Mikro sitzt nah am Ball) plus I2S-DMA-Pufferung. NICHT mehr enthalten ist
+ * die Position des Impacts IM Block — die liefert lm_trigger_feed exakt und
+ * wird unten herausgerechnet (ADR-55; vorher steckte sie pauschal in diesem
+ * Wert, mit bis zu 16 ms Fehler). TUNING am Aufbau: wenn `club_frames` von
+ * Schlag zu Schlag schwankt, zuerst hier ansetzen. */
+#define TRIGGER_LATENCY_MS   2.0f
 
 #if LM_MOCK_ADC
 extern mock_cfg_t g_mock_cfg;
 extern size_t     g_mock_impact_pos;
 #endif
 
-/* Aus dem Mikrofon-Trigger die Impact-Position im ADC-Ring bestimmen. */
-static size_t impact_pos_in_ring(void)
+/* Aus dem Mikrofon-Trigger die Impact-Position im ADC-Ring bestimmen.
+ *
+ * behind_mic: Mikrofon-Samples zwischen Impact und dem Ende der gerade
+ * verarbeiteten Daten (lm_trigger_elapsed - trigger_pos). Das Blockende ist
+ * "jetzt" (der Ring-Stand wird direkt nach dem Feed gelesen); der Impact liegt
+ * also behind_mic Mikrofon-Takte plus die feste Restlatenz zurueck. */
+static size_t impact_pos_in_ring(double behind_mic)
 {
     const size_t now = lm_ring_total(&g_app.ring);
-    const size_t back = (size_t)(TRIGGER_LATENCY_MS / 1000.0f
-                                 * (float)LM_ADC_SAMPLE_RATE_HZ);
+    const double back_ms = (double)TRIGGER_LATENCY_MS
+        + behind_mic * 1000.0 / (double)LM_I2S_SAMPLE_RATE_HZ;
+    const size_t back =
+        (size_t)(back_ms / 1000.0 * (double)LM_ADC_SAMPLE_RATE_HZ);
     return (now > back) ? (now - back) : 0;
 }
 
@@ -65,9 +76,17 @@ void trigger_task(void *arg)
 #if LM_MOCK_ADC
     /* Im Mock-Betrieb liefert dieselbe Signalquelle den Mikrofonkanal. Der
      * Impact ist damit exakt bekannt — ideal, um die Kette ohne
-     * Jitter-Einfluss zu pruefen. */
+     * Jitter-Einfluss zu pruefen.
+     *
+     * WICHTIG: eigene cfg-Kopie mit der MIKROFON-Rate. g_mock_cfg traegt die
+     * ADC-Rate (40 kHz); mock_fill_mic leitet daraus die Zeit pro Sample ab.
+     * Mit der falschen Rate wuerde der Klick 7,5 statt 3 ms dauern und die
+     * Trigger-Position entsprechend verschmieren — der Strom hier wird mit
+     * LM_I2S_SAMPLE_RATE_HZ konsumiert. */
+    mock_cfg_t mic_cfg = g_mock_cfg;
+    mic_cfg.sample_rate_hz = (float)LM_I2S_SAMPLE_RATE_HZ;
     mock_state_t mic;
-    mock_init(&mic, &g_mock_cfg);
+    mock_init(&mic, &mic_cfg);
     const TickType_t period = pdMS_TO_TICKS((MIC_BLOCK * 1000) / LM_I2S_SAMPLE_RATE_HZ);
     ESP_LOGI(TAG, "MOCK: Mikrofonkanal aus mock_signal");
 
@@ -80,11 +99,12 @@ void trigger_task(void *arg)
             /* Beide Kanaele starten gemeinsam, also skaliert die Position. */
             mic_impact = (size_t)((double)g_mock_impact_pos * ratio);
         }
-        mock_fill_mic(&mic, &g_mock_cfg, mic_impact, fblk, MIC_BLOCK);
+        mock_fill_mic(&mic, &mic_cfg, mic_impact, fblk, MIC_BLOCK);
 
         double pos = 0.0;
         if (lm_trigger_feed(&trig, &cfg, fblk, MIC_BLOCK, &pos) == 1) {
-            lm_impact_evt_t evt = { impact_pos_in_ring(), lm_now_ms() };
+            const double behind = lm_trigger_elapsed(&trig) - pos;
+            lm_impact_evt_t evt = { impact_pos_in_ring(behind), lm_now_ms() };
             ++g_app.stats.triggers;
             if (xQueueSend((QueueHandle_t)g_impact_queue, &evt, 0) != pdTRUE)
                 ++g_app.stats.queue_dropped;
@@ -121,7 +141,12 @@ void trigger_task(void *arg)
     static int32_t raw[MIC_BLOCK];
     for (;;) {
         size_t got = 0;
-        if (i2s_channel_read(rx, raw, sizeof(raw), &got, portMAX_DELAY) != ESP_OK)
+        /* ⚠ Der Timeout-Parameter ist MILLISEKUNDEN, keine Ticks (so heisst er
+         * auch: timeout_ms). portMAX_DELAY liefe in der internen
+         * pdMS_TO_TICKS-Umrechnung ueber (~71 min statt unendlich). 1000 ms
+         * reichen: bei 16 kHz kommt ein 256er-Block alle 16 ms; ein Timeout
+         * hier heisst, das I2S ist tot, und dann ist continue richtig. */
+        if (i2s_channel_read(rx, raw, sizeof(raw), &got, 1000) != ESP_OK)
             continue;
         const size_t n = got / sizeof(int32_t);
         for (size_t i = 0; i < n; ++i) {
@@ -132,7 +157,11 @@ void trigger_task(void *arg)
 
         double pos = 0.0;
         if (lm_trigger_feed(&trig, &cfg, fblk, n, &pos) == 1) {
-            lm_impact_evt_t evt = { impact_pos_in_ring(), lm_now_ms() };
+            /* pos herausrechnen (ADR-55): Der Impact kann irgendwo im Block
+             * liegen; vom Blockende aus geschaetzt waeren das bis zu 16 ms
+             * Jitter — mehr als der gesamte Rand des Schlaegerfensters. */
+            const double behind = lm_trigger_elapsed(&trig) - pos;
+            lm_impact_evt_t evt = { impact_pos_in_ring(behind), lm_now_ms() };
             ++g_app.stats.triggers;
             if (xQueueSend((QueueHandle_t)g_impact_queue, &evt, 0) != pdTRUE)
                 ++g_app.stats.queue_dropped;

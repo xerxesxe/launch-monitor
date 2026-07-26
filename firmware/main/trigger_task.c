@@ -46,6 +46,22 @@ extern mock_cfg_t g_mock_cfg;
 extern size_t     g_mock_impact_pos;
 #endif
 
+/* Laufzeit-Tuning uebernehmen (ADR-58): zwischen zwei Bloecken, nie waehrend
+ * lm_trigger_feed. Wird von beiden Betriebsarten aufgerufen. */
+static void drain_tune(lm_trigger_cfg_t *cfg)
+{
+    lm_tune_msg_t m;
+    while (xQueueReceive((QueueHandle_t)g_tune_trig_queue, &m, 0) == pdTRUE) {
+        const int rc = lm_tune_apply_trigger(cfg, m.idx, m.value);
+        const lm_tune_param_t *p = lm_tune_param(m.idx);
+        if (rc == 0)
+            ESP_LOGI(TAG, "tune: %s = %g", p ? p->name : "?", (double)m.value);
+        else
+            ESP_LOGW(TAG, "tune: %s = %g abgelehnt (rc=%d)",
+                     p ? p->name : "?", (double)m.value, rc);
+    }
+}
+
 /* Aus dem Mikrofon-Trigger die Impact-Position im ADC-Ring bestimmen.
  *
  * behind_mic: Mikrofon-Samples zwischen Impact und dem Ende der gerade
@@ -91,6 +107,8 @@ void trigger_task(void *arg)
     ESP_LOGI(TAG, "MOCK: Mikrofonkanal aus mock_signal");
 
     for (;;) {
+        drain_tune(&cfg);
+
         /* Impact-Position in Mikrofon-Samples umrechnen. */
         size_t mic_impact = (size_t)-1;
         if (g_mock_impact_pos != (size_t)-1) {
@@ -140,6 +158,8 @@ void trigger_task(void *arg)
 
     static int32_t raw[MIC_BLOCK];
     for (;;) {
+        drain_tune(&cfg);
+
         size_t got = 0;
         /* ⚠ Der Timeout-Parameter ist MILLISEKUNDEN, keine Ticks (so heisst er
          * auch: timeout_ms). portMAX_DELAY liefe in der internen

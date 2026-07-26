@@ -2,6 +2,7 @@
 /build/
 build/
 firmware/build/
+firmware/build_docker*/
 firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/managed_components/

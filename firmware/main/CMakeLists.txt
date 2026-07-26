@@ -22,3 +22,11 @@ idf_component_register(
         esp_timer
         nvs_flash
 )
+
+# `idf.py build -DLM_MOCK_ADC=1` setzt nur eine CMAKE-Variable — ohne diese
+# Weiterleitung kaeme sie NIE beim Compiler an, und config.h fiele still auf
+# den Default 0 (Hardware-Pfad) zurueck. Genau so stand es als Anleitung in
+# README und bedienung.md: die dokumentierte Mock-Aktivierung war wirkungslos.
+if(DEFINED LM_MOCK_ADC)
+    idf_build_set_property(COMPILE_DEFINITIONS "LM_MOCK_ADC=${LM_MOCK_ADC}" APPEND)
+endif()

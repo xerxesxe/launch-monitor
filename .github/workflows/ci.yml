@@ -1,0 +1,52 @@
+# CI: Host-Tests (normal + Sanitizer) und der echte ESP-IDF-Build in beiden
+# Betriebsarten. Der IDF-Job schließt die Lücke, die lokal nur der
+# Docker-Build abdeckt — eine kaputte IDF-Anbindung fällt damit beim Push auf,
+# nicht erst am Gerät.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (Host, -Werror)
+        run: |
+          cmake -S host -B build/host
+          cmake --build build/host -j"$(nproc)"
+      - name: Tests
+        run: ctest --test-dir build/host --output-on-failure
+      - name: Firmware-Syntaxcheck (beide Betriebsarten)
+        run: bash host/tools/syntax_check_firmware.sh
+
+  host-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (ASan + UBSan)
+        run: |
+          cmake -S host -B build/asan -DLM_SANITIZE=ON
+          cmake --build build/asan -j"$(nproc)"
+      - name: Tests unter Sanitizern
+        run: ctest --test-dir build/asan --output-on-failure
+
+  idf-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        mock: ["0", "1"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: ESP-IDF v5.2 Build (esp32s3, LM_MOCK_ADC=${{ matrix.mock }})
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.2.3
+          target: esp32s3
+          path: firmware
+          command: idf.py -DLM_MOCK_ADC=${{ matrix.mock }} build

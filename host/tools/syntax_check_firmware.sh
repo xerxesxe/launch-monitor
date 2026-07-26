@@ -51,6 +51,7 @@ void vTaskDelay(TickType_t t);
 void vTaskDelayUntil(TickType_t *prev_wake, TickType_t increment);
 TickType_t xTaskGetTickCount(void);
 void vTaskDelete(TaskHandle_t h);
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t h);
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name,
                                    uint32_t stack, void *arg, unsigned prio,
                                    TaskHandle_t *out, int core);

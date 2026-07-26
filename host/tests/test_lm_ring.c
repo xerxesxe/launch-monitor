@@ -146,5 +146,42 @@ int main(void)
                 "Fenster genau in Kapazitaetsgroesse geht");
     }
 
+    /* --- lm_ring_dump: Rohdaten chronologisch (ADR-57) ----------------- */
+    {
+        lm_ring_t d;
+        static uint16_t dbuf[CAP];
+        uint16_t dump[CAP];
+        lm_ring_dump_meta_t meta;
+
+        lm_ring_init(&d, dbuf, CAP);
+        T_CHECK(lm_ring_dump(&d, dump, CAP, &meta) < 0, "leerer Ring -> Fehler");
+
+        /* Teilgefüllt: liefert genau die geschriebenen, ältestes zuerst. */
+        for (uint16_t i = 0; i < 10; ++i) lm_ring_put(&d, (uint16_t)(i + 100));
+        T_CHECK(lm_ring_dump(&d, dump, CAP, &meta) == 0, "Teilfuellung ok");
+        T_CHECK(meta.n == 10 && meta.first_total == 0 && meta.torn_head == 0,
+                "Teilfuellung: Meta stimmt");
+        int chrono = 1;
+        for (size_t i = 0; i < meta.n; ++i)
+            if (dump[i] != (uint16_t)(i + 100)) chrono = 0;
+        T_CHECK(chrono, "Teilfuellung: chronologisch, aelteste zuerst");
+
+        /* Übergelaufen: liefert die letzten CAP, über die Ringnaht hinweg. */
+        for (uint16_t i = 10; i < 200; ++i) lm_ring_put(&d, (uint16_t)(i + 100));
+        T_CHECK(lm_ring_dump(&d, dump, CAP, &meta) == 0, "voller Ring ok");
+        T_CHECK(meta.n == CAP && meta.first_total == 200 - CAP,
+                "voller Ring: Meta stimmt");
+        chrono = 1;
+        for (size_t i = 0; i < meta.n; ++i)
+            if (dump[i] != (uint16_t)(meta.first_total + i + 100)) chrono = 0;
+        T_CHECK(chrono, "voller Ring: Naht korrekt uebersprungen");
+
+        /* Fehlerpfade. */
+        T_CHECK(lm_ring_dump(&d, dump, CAP - 1, &meta) < 0, "dst zu klein");
+        T_CHECK(lm_ring_dump(&d, NULL, CAP, &meta) < 0, "dst NULL");
+        T_CHECK(lm_ring_dump(&d, dump, CAP, NULL) < 0, "meta NULL");
+        T_CHECK(lm_ring_dump(NULL, dump, CAP, &meta) < 0, "ring NULL");
+    }
+
     T_END("test_lm_ring");
 }

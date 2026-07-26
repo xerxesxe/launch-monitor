@@ -94,6 +94,29 @@ int lm_ring_snapshot(const lm_ring_t *r, size_t center, size_t pre, size_t post,
                      float adc_full_scale, float *out, size_t out_len,
                      size_t *impact_index);
 
+/* Rohdaten-Dump für das `rec`-Kommando (ADR-57). */
+typedef struct {
+    size_t n;            /* kopierte Samples */
+    size_t first_total;  /* Gesamtposition von dst[0] (Ring-Zählung) */
+    size_t torn_head;    /* so viele der ÄLTESTEN Samples sind womöglich
+                          * schon vom weiterlaufenden Schreiber überschrieben
+                          * — beim Auswerten verwerfen */
+} lm_ring_dump_meta_t;
+
+/* Kopiert die letzten min(total, capacity) Samples ROH (uint16-ADC-Codes) in
+ * chronologischer Reihenfolge nach dst (ältestes zuerst).
+ *
+ * Anders als lm_ring_snapshot schlägt das bei nebenläufigem Schreiben NICHT
+ * fehl: Ein Diagnose-Dump, der praktisch nie gelingt, wäre nutzlos — der
+ * Schreiber überholt den Dump ja gerade am ältesten Rand. Stattdessen meldet
+ * torn_head ehrlich, wie viele der ältesten Samples verdächtig sind; der
+ * Konsument (Host-Replay) schneidet sie ab. Für die MESSUNG bleibt
+ * lm_ring_snapshot mit seiner harten Nachprüfung die einzige Quelle.
+ *
+ * dst_len muss >= min(total, capacity) sein. Rückgabe 0, <0 bei Fehler. */
+int lm_ring_dump(const lm_ring_t *r, uint16_t *dst, size_t dst_len,
+                 lm_ring_dump_meta_t *meta);
+
 #ifdef __cplusplus
 }
 #endif

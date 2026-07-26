@@ -53,6 +53,12 @@ typedef struct {
     _Atomic uint32_t rej_other;
     _Atomic uint32_t snapshot_missed;   /* Fenster war überschrieben (zu langsam) */
     _Atomic uint32_t queue_dropped;     /* Impact-/Ergebnis-Queue voll */
+    /* Auswertungsdauer (ADR-59): letzte und maximale Laufzeit von
+     * shot_analyze in µs. Bisher stand die Zahl nur im Debug-Log — für die
+     * Deadline-Frage (ADR-41: bleibt die Kopier-Marge?) will man sie im
+     * stats-JSON, ohne den Debug-Modus einzuschalten. */
+    _Atomic uint32_t analyze_last_us;
+    _Atomic uint32_t analyze_max_us;
 } lm_stats_t;
 
 void lm_stats_reset(lm_stats_t *s);
@@ -74,8 +80,12 @@ int shot_json_shot(char *buf, size_t n, const shot_result_t *r,
 int shot_json_reject(char *buf, size_t n, const shot_result_t *r,
                      const shot_json_ctx_t *ctx);
 int shot_json_status(char *buf, size_t n, int online, const shot_json_ctx_t *ctx);
+/* ring_samples: aktueller Stand von lm_ring_total(). Steht der Zähler bei
+ * zwei aufeinanderfolgenden stats-Aufrufen still, ist die ADC-Erfassung tot —
+ * vorher war dieser Ausfall unsichtbar, weil der Sampler still auf
+ * ADC_MAX_DELAY blockiert (ADR-59). */
 int shot_json_stats(char *buf, size_t n, const lm_stats_t *s,
-                    const shot_json_ctx_t *ctx);
+                    size_t ring_samples, const shot_json_ctx_t *ctx);
 
 /* Empfohlene Puffergröße für alle Varianten inklusive Diagnose. */
 #define SHOT_JSON_MAX 512

@@ -38,6 +38,11 @@ static const char *TAG = "app";
 lm_app_t g_app;
 void *g_impact_queue;
 void *g_result_queue;
+void *g_tune_dsp_queue;
+void *g_tune_trig_queue;
+void *g_task_handles[LM_TASK_COUNT];
+const char *const g_task_names[LM_TASK_COUNT] =
+    { "sampler", "trigger", "dsp", "output" };
 
 /* Ringpuffer-Speicher: 8192 uint16_t = 16 KiB, statisch (ADR-14). */
 static uint16_t s_ring_mem[LM_RING_SAMPLES];
@@ -89,7 +94,12 @@ void app_main(void)
      * gewachsen (sonst frisst der Betrieb ohne PC den Heap). */
     g_impact_queue = xQueueCreate(LM_SHOT_QUEUE_LEN, sizeof(lm_impact_evt_t));
     g_result_queue = xQueueCreate(LM_SHOT_QUEUE_LEN, sizeof(shot_result_t));
-    if (!g_impact_queue || !g_result_queue) {
+    /* Tuning-Queues (ADR-58): 8 Einträge decken auch ein hastig getipptes
+     * Set-Stakkato; Überlauf wird auf der Konsole gemeldet, nicht verschluckt. */
+    g_tune_dsp_queue  = xQueueCreate(8, sizeof(lm_tune_msg_t));
+    g_tune_trig_queue = xQueueCreate(8, sizeof(lm_tune_msg_t));
+    if (!g_impact_queue || !g_result_queue ||
+        !g_tune_dsp_queue || !g_tune_trig_queue) {
         ESP_LOGE(TAG, "Queue-Anlage fehlgeschlagen");
         return;
     }
@@ -118,13 +128,15 @@ void app_main(void)
         { output_task,  "output",  4096, LM_PRIO_OUTPUT,  LM_CORE_NET },
     };
     for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); ++i) {
+        TaskHandle_t h = NULL;
         if (xTaskCreatePinnedToCore(tasks[i].fn, tasks[i].name, tasks[i].stack,
-                                    NULL, tasks[i].prio, NULL,
+                                    NULL, tasks[i].prio, &h,
                                     tasks[i].core) != pdPASS) {
             ESP_LOGE(TAG, "Task '%s' nicht anlegbar (Heap?) — Abbruch",
                      tasks[i].name);
             abort();
         }
+        if (i < LM_TASK_COUNT) g_task_handles[i] = h;
     }
 
     log_resources("tasks gestartet");

@@ -75,6 +75,38 @@ int lm_ring_window_available(const lm_ring_t *r, size_t center,
     return 1;
 }
 
+int lm_ring_dump(const lm_ring_t *r, uint16_t *dst, size_t dst_len,
+                 lm_ring_dump_meta_t *meta)
+{
+    if (meta) { meta->n = 0; meta->first_total = 0; meta->torn_head = 0; }
+    if (!r || !r->data || !dst || !meta) return -1;
+
+    const size_t total_before = r->total;
+    const size_t n = (total_before < r->capacity) ? total_before : r->capacity;
+    if (n == 0) return -1;                     /* noch nichts geschrieben */
+    if (dst_len < n) return -1;
+
+    const size_t start = total_before - n;     /* ältestes Sample */
+
+    /* Chronologisch in höchstens zwei memcpy-Stücken: [pos..cap) + [0..pos).
+     * Bei 16 KiB dauert das ~100 µs — der Schreiber schafft in der Zeit
+     * höchstens einen DMA-Block, und genau den weist torn_head aus. */
+    const size_t pos = start % r->capacity;
+    const size_t first = (r->capacity - pos < n) ? (r->capacity - pos) : n;
+    memcpy(dst, r->data + pos, first * sizeof(uint16_t));
+    if (first < n)
+        memcpy(dst + first, r->data, (n - first) * sizeof(uint16_t));
+
+    const size_t total_after = r->total;
+    size_t delta = total_after - total_before;
+    if (delta > n) delta = n;
+
+    meta->n = n;
+    meta->first_total = start;
+    meta->torn_head = delta;
+    return 0;
+}
+
 int lm_ring_snapshot(const lm_ring_t *r, size_t center, size_t pre, size_t post,
                      float adc_full_scale, float *out, size_t out_len,
                      size_t *impact_index)

@@ -1212,6 +1212,108 @@ versprechen, den niemand auslöst.
 
 ---
 
+# Bring-up-Werkzeuge (26.07.2026, nachts) — ADR-57 bis ADR-60
+
+## ADR-57 — `rec` + Host-Replay: jeder echte Schlag wird ein Testfixture
+
+Die Architektur „DSP host-lauffähig" hatte einen ungenutzten Trumpf: Es fehlte
+nur das Bindeglied, um **echte** Aufzeichnungen durch exakt denselben
+Algorithmus zu schicken. Jetzt:
+
+1. **`rec`** (Konsole) kopiert den Ring-Inhalt (8192 Roh-ADC-Codes, 204,8 ms)
+   und dumpt ihn als Hex-Zeilen. Die Kopierlogik ist `lm_ring_dump()` in
+   lmcore (host-getestet): chronologisch, mit `torn_head`-Angabe, wie viele
+   der ältesten Samples der weiterlaufende Sampler während der Kopie
+   überschrieben haben kann. Anders als `lm_ring_snapshot` schlägt der Dump
+   bei Nebenläufigkeit bewusst NICHT fehl — ein Diagnosewerkzeug, das
+   praktisch nie gelingt, wäre nutzlos; die Messung selbst bleibt bei der
+   harten Nachprüfung (ADR-43). Eigener 16-KiB-Puffer: Der Dump über die
+   Konsole dauert länger, als der Ring lebt (204,8 ms), ohne Kopie wäre fast
+   alles zerrissen. Nach den −43 KiB aus ADR-54 gut bezahlbar.
+2. **`host/tools/rec_extract.py`** zieht den Dump aus dem Terminal-Log,
+   prüft Vollständigkeit (halbe Dumps durch abgerissenes USB fliegen auf,
+   statt leise kürzere Daten zu liefern) und schneidet `torn_head` ab.
+3. **`lm_replay`** (Host-CLI) wertet die Datei mit der EXAKTEN
+   Firmware-Kette aus — Fensternormierung wie `lm_ring_snapshot`, dann
+   `shot_analyze`, Ausgabe als dieselbe JSON-Zeile. Weil der `rec`-Dump nicht
+   weiß, wo der Schuss lag, gibt es `--scan`: Impact-Kandidaten im
+   1-ms-Raster; dank Frame-Culling (ADR-54) kostet jeder Kandidat nur ~8
+   FFTs. Verifiziert: Der Scan findet einen Mock-Impact auf 1 ms genau.
+
+Damit beantworten sich drei offene Bring-up-Fragen aus echten Aufzeichnungen
+statt aus Flash-Zyklen: das reale Chirp-Profil, `LM_PEAK_ABS_MIN_MAG` gegen
+den echten Rauschteppich, und jede Tuning-Iteration läuft in Sekunden am Host.
+Das geplante `dump`-Spektrogramm (Schritt 8) ist damit fast obsolet — Replay
+kann alles, was das Spektrogramm-Bild kann, plus Regression.
+
+## ADR-58 — Laufzeit-Tuning über Queues, nicht über geteilte Configs
+
+`set <name> <wert>` auf der Konsole ändert die aktiven Tuning-Werte ohne
+Reflash — am Abschlagplatz der Unterschied zwischen einem Nachmittag und einer
+halben Stunde. Zwei Entscheidungen darin:
+
+1. **Tabelle, Grenzen und Konsistenzprüfung liegen in lmcore** (`lm_tune`,
+   host-getestet), nicht in der Konsole. Die Prüfungen decken dieselben
+   Invarianten ab wie `test_config_bridge` für die Compile-Zeit-Werte:
+   Fensterüberlappung, Frame-Budget (ADR-54 — sonst baut man sich per `set`
+   einen Zustand, den der Analyzer nur noch mit `SHOT_REJ_SPECTROGRAM`
+   beantwortet, ohne dass man den Zusammenhang sieht), Suchband-Ordnung.
+   Abgelehnte Änderungen lassen die Config **unverändert** — keine halben
+   Zustände.
+2. **Zustellung über FreeRTOS-Queues** (`g_tune_dsp_queue`,
+   `g_tune_trig_queue`), nicht per direktem Schreiben: Die Konsole läuft auf
+   Core 0, die Zieltasks auf Core 1, und Cross-Core-Schreiben ohne Barrieren
+   könnte eine halb geschriebene Config sichtbar machen — dieselbe Falle wie
+   in ADR-53. Die Zieltasks übernehmen zwischen zwei Blöcken/Schüssen; über
+   einen `shot_analyze`-Lauf ist die Config damit garantiert konstant.
+
+Die Änderungen gelten bis zum Reboot. Bewährte Werte gehören danach in
+`shot_tuning.h` — die Datei bleibt die einzige dauerhafte Quelle (ADR-8).
+
+## ADR-59 — Diagnose: Totmann-Zähler, Auswertungsdauer, `last`, Watermarks
+
+Vier kleine Dinge mit gemeinsamem Motiv — Ausfälle sichtbar machen, die
+bisher still waren:
+
+- **`samples` im stats-JSON** (= `lm_ring_total`): Der Sampler blockiert bei
+  totem ADC still auf `ADC_MAX_DELAY`; steht der Zähler zwischen zwei
+  `stats`-Aufrufen, ist die Erfassung tot. Vorher war dieser Ausfall
+  unsichtbar.
+- **`analyze_last_us` / `analyze_max_us`**: Die Deadline-Frage aus ADR-41
+  (bleibt die Kopier-Marge?) beantwortet sich per `stats` statt per
+  Debug-Log.
+- **`last`**: die letzten 4 Ergebnisse erneut ausgeben. USB-Serial/JTAG
+  verwirft Ausgaben, wenn kein PC lauscht — ohne diesen Puffer wäre ein
+  Schuss ohne offenes Terminal weg (bis MQTT das in Schritt 6 richtig löst).
+- **Stack-Watermarks** bei `stats` als Kommentarzeile: die 4096/8192-Stacks
+  aus `app_main` sind geraten; hier steht, wie viel wirklich übrig ist.
+
+## ADR-60 — Der echte IDF-Build läuft ohne Hardware (Docker + CI)
+
+`idf.py build` braucht kein Board — nur die Toolchain. Mit
+`espressif/idf:release-v5.2` als Container baut die Firmware vollständig
+(esp32s3, beide Betriebsarten). Ergebnis des ersten echten Builds: **die
+gesamte IDF-Anbindung kompiliert und linkt auf Anhieb** — die als „nur
+syntaxgeprüft" geführte Lücke ist geschlossen; die Stubs und die zwei
+API-Reviews haben sich damit als belastbar erwiesen.
+
+Ein Befund kam trotzdem heraus, und zwar VOR dem ersten Build, beim Lesen der
+Build-Verdrahtung: **die dokumentierte Mock-Aktivierung `idf.py build
+-DLM_MOCK_ADC=1` war wirkungslos.** Das setzt nur eine CMake-Variable; ohne
+Weiterleitung als Compile-Definition fiel `config.h` still auf den
+Hardware-Pfad zurück. Genau diese Anleitung stand in README und bedienung.md
+— der erste Bring-up-Schritt („Mock flashen, JSON sehen") hätte rätselhaft
+geschwiegen. Gefixt in `firmware/main/CMakeLists.txt`; der Mock-Build
+verifiziert das Define jetzt in `compile_commands.json`.
+
+Dazu CI (GitHub Actions): Host-Tests + Sanitizer + IDF-Build in beiden
+Betriebsarten bei jedem Push — eine kaputte Anbindung fällt ab jetzt beim
+Push auf, nicht erst am Gerät. Das Repo hat seit heute ein privates Remote
+(`xerxesxe/launch-monitor`); vorher war es rein lokal, ein Plattendefekt
+hätte alles gekostet.
+
+---
+
 ## Offene Punkte nach Schritt 4
 
 Zusätzlich zu den Punkten oben:

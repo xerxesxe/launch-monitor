@@ -9,13 +9,17 @@
 
 static const char HELP[] =
     "Kommandos:\n"
-    "  help | ?        diese Uebersicht\n"
-    "  debug on|off    Diagnosefelder und Spektrogramm-Dumps\n"
-    "  stats           Zaehler ausgeben\n"
-    "  stats reset     Zaehler nullen\n"
-    "  dump            letztes Spektrogramm als CSV\n"
-    "  cfg             aktive Tuning-Werte\n"
-    "  mock            synthetischen Schuss ausloesen\n";
+    "  help | ?          diese Uebersicht\n"
+    "  debug on|off      Diagnosefelder und Spektrogramm-Dumps\n"
+    "  stats             Zaehler ausgeben\n"
+    "  stats reset       Zaehler nullen\n"
+    "  last              letzte Ergebnisse erneut ausgeben\n"
+    "  rec               Ring-Rohdaten als Hex dumpen (-> lm_replay)\n"
+    "  set               Tuning-Parameter auflisten\n"
+    "  set <name> <wert> Tuning-Parameter setzen (bis zum Reboot)\n"
+    "  dump              letztes Spektrogramm als CSV\n"
+    "  cfg               aktive Tuning-Werte\n"
+    "  mock              synthetischen Schuss ausloesen\n";
 
 void lm_console_init(lm_console_t *c)
 {
@@ -91,27 +95,41 @@ static size_t token(const char **p, char *out, size_t out_n)
     return k;
 }
 
-lm_cmd_t lm_console_parse(const char *line, char *arg, size_t arg_len)
+static void copy_token(const char *src, char *dst, size_t dst_len)
+{
+    if (!dst || dst_len == 0) return;
+    size_t k = 0;
+    while (src[k] && k + 1 < dst_len) { dst[k] = src[k]; ++k; }
+    dst[k] = '\0';
+}
+
+lm_cmd_t lm_console_parse(const char *line, char *arg, size_t arg_len,
+                          char *arg2, size_t arg2_len)
 {
     if (arg && arg_len > 0) arg[0] = '\0';
+    if (arg2 && arg2_len > 0) arg2[0] = '\0';
     if (!line) return LM_CMD_NONE;
 
     const char *p = line;
     char cmd[24];
     if (token(&p, cmd, sizeof(cmd)) == 0) return LM_CMD_NONE;
 
-    char a[24];
+    char a[24], b[24];
     const size_t alen = token(&p, a, sizeof(a));
-    if (arg && arg_len > 0 && alen > 0) {
-        size_t k = 0;
-        while (a[k] && k + 1 < arg_len) { arg[k] = a[k]; ++k; }
-        arg[k] = '\0';
-    }
+    const size_t blen = token(&p, b, sizeof(b));
+    if (alen > 0) copy_token(a, arg, arg_len);
+    if (blen > 0) copy_token(b, arg2, arg2_len);
 
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) return LM_CMD_HELP;
     if (strcmp(cmd, "dump") == 0) return LM_CMD_DUMP;
     if (strcmp(cmd, "cfg")  == 0) return LM_CMD_CFG;
     if (strcmp(cmd, "mock") == 0) return LM_CMD_MOCK;
+    if (strcmp(cmd, "rec")  == 0) return LM_CMD_REC;
+    if (strcmp(cmd, "last") == 0) return LM_CMD_LAST;
+    /* `set` auch ohne/mit halben Argumenten melden — die Fehlerbehandlung
+     * ("kenne ich nicht" vs. "Wert fehlt") gehört zum Kommando, nicht zum
+     * Parser. Ohne Argumente = Liste anzeigen. */
+    if (strcmp(cmd, "set")  == 0) return LM_CMD_SET;
 
     if (strcmp(cmd, "debug") == 0) {
         if (strcmp(a, "on")  == 0) return LM_CMD_DEBUG_ON;

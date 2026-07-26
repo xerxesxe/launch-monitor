@@ -38,6 +38,7 @@ void lm_stats_reset(lm_stats_t *s)
     s->rej_no_ball = 0; s->rej_inconsistent = 0; s->rej_harmonic = 0;
     s->rej_phantom = 0; s->rej_other = 0;
     s->snapshot_missed = 0; s->queue_dropped = 0;
+    s->analyze_last_us = 0; s->analyze_max_us = 0;
 }
 
 void lm_stats_count(lm_stats_t *s, const shot_result_t *r)
@@ -188,7 +189,7 @@ int shot_json_status(char *buf, size_t n, int online, const shot_json_ctx_t *ctx
 }
 
 int shot_json_stats(char *buf, size_t n, const lm_stats_t *s,
-                    const shot_json_ctx_t *ctx)
+                    size_t ring_samples, const shot_json_ctx_t *ctx)
 {
     if (!buf || n == 0 || !s || !ctx) return -1;
     char tmp[SHOT_JSON_MAX];
@@ -196,13 +197,16 @@ int shot_json_stats(char *buf, size_t n, const lm_stats_t *s,
         "{\"event\":\"stats\",\"ts\":%lu,\"triggers\":%lu,\"valid\":%lu,"
         "\"rejects\":%lu,\"no_ball\":%lu,\"inconsistent\":%lu,"
         "\"harmonic\":%lu,\"phantom\":%lu,\"other\":%lu,"
-        "\"snapshot_missed\":%lu,\"queue_dropped\":%lu}",
+        "\"snapshot_missed\":%lu,\"queue_dropped\":%lu,"
+        "\"samples\":%lu,\"analyze_last_us\":%lu,\"analyze_max_us\":%lu}",
         (unsigned long)ctx->ts_ms,
         (unsigned long)s->triggers, (unsigned long)s->shots_valid,
         (unsigned long)s->rejects_total, (unsigned long)s->rej_no_ball,
         (unsigned long)s->rej_inconsistent, (unsigned long)s->rej_harmonic,
         (unsigned long)s->rej_phantom, (unsigned long)s->rej_other,
-        (unsigned long)s->snapshot_missed, (unsigned long)s->queue_dropped);
+        (unsigned long)s->snapshot_missed, (unsigned long)s->queue_dropped,
+        (unsigned long)ring_samples,
+        (unsigned long)s->analyze_last_us, (unsigned long)s->analyze_max_us);
     if (w < 0 || (size_t)w >= sizeof(tmp)) return -1;
     return emit(buf, n, tmp, w);
 }

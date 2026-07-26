@@ -7,7 +7,7 @@ ist, und welche Entscheidungen schon gefallen sind.
 Reihenfolge zum Einlesen:
 1. **dieses Dokument** — Stand und offene Aufgaben
 2. [`hardware-aufbau.md`](hardware-aufbau.md) — der Aufbau am Gerät, **ist jetzt dran**
-3. [`entscheidungen.md`](entscheidungen.md) — 56 ADRs mit Messungen, das „Warum"
+3. [`entscheidungen.md`](entscheidungen.md) — 60 ADRs mit Messungen, das „Warum"
 4. [`bedienung.md`](bedienung.md) — Flashen, Konsole, Ausgabeformat
 5. [`uebergabe.md`](uebergabe.md) — die *ursprüngliche* Beschreibung, historisch
 
@@ -25,6 +25,7 @@ Reihenfolge zum Einlesen:
 | 4b. Zweiter Review + Fixes | ✅ ADR-43…50, ein Blocker |
 | 4c. Board festlegen + Frame-Culling | ✅ ADR-51…54 |
 | 4d. Dritter Review: Trigger-Jitter + IDF-Härtung | ✅ ADR-55/56 |
+| 4e. Bring-up-Werkzeuge: rec/replay, `set`, Diagnose, Docker-Build, CI | ✅ ADR-57…60 |
 | **5. Hardware-Bring-up** | ⏭️ **als Nächstes, Anleitung liegt bereit** |
 | 6. MQTT + HA-Discovery | offen |
 | 7. BLE-Skelett | offen |
@@ -36,7 +37,8 @@ ASan+UBSan clean. Verifikation jederzeit:
 ```bash
 cmake -S host -B build/host && cmake --build build/host
 ctest --test-dir build/host --output-on-failure
-bash host/tools/syntax_check_firmware.sh      # IDF-Dateien ohne IDF
+bash host/tools/syntax_check_firmware.sh      # IDF-Dateien ohne IDF (schnell)
+# Voller IDF-Build ohne Hardware (Docker, ~3 min): bedienung.md Abschnitt 5b
 ```
 
 > **Falls `cmake` fehlt:** `pip install --user cmake` (kein root nötig). Auf
@@ -95,6 +97,12 @@ Reihenfolge steht in [`hardware-aufbau.md`](hardware-aufbau.md):
 Schritt 0 (Board identifizieren) → Block A (Mock-Betrieb, validiert die Software
 ohne jedes Bauteil) → Block B (Mikrofon, Klatsch-Test) → Block C (5-V-Filter,
 Spannung messen) → Block D (Radar, Handbewegungstest).
+
+Dafür stehen seit ADR-57/58 zwei Werkzeuge bereit, die den Zyklus drastisch
+verkürzen: **`rec` + `lm_replay`** (jeder echte Schlag wird eine Datei, die
+der Host mit derselben Kette auswertet — Tuning ohne Reflash, `bedienung.md`
+5a) und **`set <name> <wert>`** auf der Konsole (Tuning-Werte zur Laufzeit,
+ohne Neubau).
 
 **Beim ersten Boot zwei Zahlen mitnehmen:**
 
@@ -158,11 +166,20 @@ guter Schuss käme als `no_ball_peak` heraus. Der Test hält
 
 ---
 
-## Was beim ersten `idf.py build` erfahrungsgemäß bricht
+## Stand der IDF-Anbindung: baut gegen die echte API ✅
 
-Die IDF-Anbindung (`firmware/main/*.c`) ist **nur syntaktisch geprüft** — gegen
-selbst nachgebaute Stubs, nicht gegen die echte API. Ein Reviewer hat sie gegen
-die Espressif-Quellen verifiziert und diese Punkte bestätigt bzw. gefunden:
+Die Anbindung (`firmware/main/*.c`) **kompiliert und linkt seit 26.07. nachts
+vollständig gegen ESP-IDF v5.2** — beide Betriebsarten, per Docker ohne
+Hardware (ADR-60, Anleitung in `bedienung.md` 5b), zusätzlich in der CI bei
+jedem Push. Die Kategorie „nur syntaxgeprüft" ist damit Geschichte;
+ungetestet bleibt das **Laufzeitverhalten** (das braucht das Board).
+
+Dabei fiel VOR dem ersten Build noch ein Verdrahtungsfehler auf: die
+dokumentierte Mock-Aktivierung `-DLM_MOCK_ADC=1` kam nie beim Compiler an —
+`config.h` fiel still auf den Hardware-Pfad zurück (ADR-60, gefixt; der
+Mock-Build verifiziert das Define jetzt in `compile_commands.json`).
+
+Historie der API-Verifikation (zweiter Review, gegen die Espressif-Quellen):
 
 **Bestätigt korrekt** (nicht „reparieren"): `type2`-Bitfeld (auf dem S3 gibt es
 `type1` gar nicht), Philips- statt MSB-Slot für den INMP441, `int32_t` + `>>8`
@@ -201,7 +218,10 @@ Bausteinen verifiziert, obwohl noch keine Hardware lief.
   `test_config_bridge` hält fest, dass Firmware und Tests dasselbe sehen.
 - `components/lmcore/` — Ringpuffer, Impact-Trigger, JSON, Konsole,
   Mock-Signalquelle. Ebenfalls plattformunabhängig.
-- `firmware/main/` — ADC/I2S/FreeRTOS-Glue. IDF-abhängig, nur syntaxgeprüft.
+- `firmware/main/` — ADC/I2S/FreeRTOS-Glue. IDF-abhängig; kompiliert gegen
+  die echte v5.2-API (Docker + CI), Laufzeit noch ungetestet.
+- `host/replay/` — `lm_replay`: echte `rec`-Aufzeichnungen durch exakt die
+  Firmware-Kette (ADR-57). Der schnellste Tuning-Zyklus.
 
 Nebeneffekt, der sich schon zweimal ausgezahlt hat: Der Zielchip hat zweimal
 gewechselt, ohne dass eine Zeile Algorithmus angefasst werden musste.
@@ -264,8 +284,8 @@ echte Schläge gegen einen Range-Monitor.
 
 ---
 
-## Kein Git-Remote
+## Remote & CI
 
-Das Repo ist **rein lokal** (`git remote -v` ist leer), Branch `master`.
-Falls ein GitHub-Remote gewünscht ist: `xerxesxe/launch-monitor` wäre konsistent
-zu den anderen Projekten.
+Seit 26.07. nachts: **`github.com/xerxesxe/launch-monitor`** (privat), mit CI
+bei jedem Push — Host-Tests, ASan/UBSan und der IDF-Build in beiden
+Betriebsarten (`.github/workflows/ci.yml`).

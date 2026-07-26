@@ -16,6 +16,7 @@
 #include "config.h"
 #include "lm_ring.h"
 #include "lm_trigger.h"
+#include "lm_tune.h"
 #include "shot_json.h"
 #include "shot_analyzer.h"
 
@@ -56,6 +57,20 @@ void output_task(void *arg);       /* Ergebnis -> Serial (spaeter MQTT/BLE) */
 /* Queues (in app_main angelegt). */
 extern void *g_impact_queue;       /* QueueHandle_t, lm_impact_evt_t */
 extern void *g_result_queue;       /* QueueHandle_t, shot_result_t */
+
+/* Laufzeit-Tuning (ADR-58): Die Konsole (output_task, Core 0) darf die aktive
+ * Config von dsp_task/trigger_task (Core 1) nicht direkt beschreiben — die
+ * Tasks könnten mitten in einer Auswertung stehen, und Cross-Core-Schreiben
+ * ohne Barrieren könnte eine halbe Config sichtbar machen. Stattdessen je
+ * eine Queue mit lm_tune_msg_t; die Zieltasks übernehmen zwischen zwei
+ * Blöcken/Schüssen. FreeRTOS-Queues bringen die Barrieren mit. */
+extern void *g_tune_dsp_queue;     /* QueueHandle_t, lm_tune_msg_t */
+extern void *g_tune_trig_queue;    /* QueueHandle_t, lm_tune_msg_t */
+
+/* Task-Handles (für Stack-Watermarks beim stats-Kommando, ADR-59). */
+#define LM_TASK_COUNT 4
+extern void *g_task_handles[LM_TASK_COUNT];          /* TaskHandle_t */
+extern const char *const g_task_names[LM_TASK_COUNT];
 
 /* Von der Konsole aufgerufen. */
 void lm_console_dispatch(const char *line);

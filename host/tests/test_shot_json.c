@@ -169,7 +169,8 @@ int main(void)
         T_CHECK(s.rej_other == 1, "sonstige einzeln");
 
         s.triggers = 12; s.snapshot_missed = 2; s.queue_dropped = 1;
-        int n = shot_json_stats(buf, sizeof(buf), &s, &ctx);
+        s.analyze_last_us = 2300; s.analyze_max_us = 3100;
+        int n = shot_json_stats(buf, sizeof(buf), &s, 123456, &ctx);
         T_CHECK(n > 0, "stats serialisiert");
         T_CHECK(json_shape_ok(buf), "stats-Struktur");
         T_CHECK(has(buf, "\"event\":\"stats\""), "event=stats");
@@ -177,6 +178,9 @@ int main(void)
         T_CHECK(has(buf, "\"valid\":1"), "valid-Zaehler");
         T_CHECK(has(buf, "\"snapshot_missed\":2"), "verpasste Snapshots");
         T_CHECK(has(buf, "\"queue_dropped\":1"), "verworfene Ausgaben");
+        T_CHECK(has(buf, "\"samples\":123456"), "ring-Samples (Totmann, ADR-59)");
+        T_CHECK(has(buf, "\"analyze_last_us\":2300"), "letzte Auswertungsdauer");
+        T_CHECK(has(buf, "\"analyze_max_us\":3100"), "maximale Auswertungsdauer");
         printf("  stats: %s\n", buf);
     }
 
@@ -188,7 +192,7 @@ int main(void)
         T_CHECK(shot_json_reject(tiny, sizeof(tiny), &r, &ctx) < 0, "reject -1");
         T_CHECK(shot_json_status(tiny, sizeof(tiny), 1, &ctx) < 0, "status -1");
         lm_stats_t s; lm_stats_reset(&s);
-        T_CHECK(shot_json_stats(tiny, sizeof(tiny), &s, &ctx) < 0, "stats -1");
+        T_CHECK(shot_json_stats(tiny, sizeof(tiny), &s, 0, &ctx) < 0, "stats -1");
         /* Kein halbes JSON zurueckgelassen: entweder leer oder gueltig. */
         T_CHECK(tiny[0] == '\0' || json_shape_ok(tiny),
                 "kein abgeschnittenes JSON im Puffer");

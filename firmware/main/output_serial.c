@@ -22,12 +22,141 @@
 #include "esp_log.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "output";
 
 static char s_json[SHOT_JSON_MAX];
 static lm_console_t s_con;
+
+/* Letzte Ergebnisse für `last` (ADR-59): USB-Serial/JTAG verwirft Ausgaben,
+ * wenn kein PC lauscht — ohne diesen Puffer wäre ein Schuss, der ohne
+ * Terminal fiel, unwiederbringlich weg (bis MQTT das in Schritt 6 löst). */
+#define LAST_RESULTS 4
+static shot_result_t s_last[LAST_RESULTS];
+static int s_last_n = 0, s_last_head = 0;
+
+/* Rohdaten-Dump für `rec` (ADR-57). Eigener statischer Puffer: Der Dump über
+ * die Konsole dauert Sekundenbruchteile, in denen der Sampler den Ring einmal
+ * komplett überschreibt — ohne vorherige Kopie wäre fast alles zerrissen.
+ * 16 KiB sind nach dem Frame-Culling (ADR-54, −43 KiB) gut bezahlbar. */
+static uint16_t s_rec[LM_RING_SAMPLES];
+
+static void cmd_rec(void)
+{
+    lm_ring_dump_meta_t meta;
+    if (lm_ring_dump(&g_app.ring, s_rec, LM_RING_SAMPLES, &meta) != 0) {
+        printf("# rec: noch keine Daten im Ring\n");
+        fflush(stdout);
+        return;
+    }
+    /* Headerzeile fuer host/tools/rec_extract.py — Format dort dokumentiert. */
+    printf("#rec v1 fs=%d bits=%d n=%u first=%u torn=%u\n",
+           LM_ADC_SAMPLE_RATE_HZ, LM_ADC_BITS,
+           (unsigned)meta.n, (unsigned)meta.first_total,
+           (unsigned)meta.torn_head);
+    printf("#recdata\n");
+    for (size_t i = 0; i < meta.n; ++i) {
+        printf("%03x%c", (unsigned)s_rec[i],
+               ((i & 31u) == 31u || i + 1 == meta.n) ? '\n' : ' ');
+        /* Alle 1024 Samples den Puffer leeren, damit der USB-Treiber nicht
+         * blockweise verwirft, wenn der Host langsam liest. */
+        if ((i & 1023u) == 1023u) fflush(stdout);
+    }
+    printf("#recend n=%u\n", (unsigned)meta.n);
+    fflush(stdout);
+}
+
+/* Für die Anzeige in `cfg`/`set`: die zuletzt per Konsole gesetzten Werte.
+ * Die AKTIVEN Configs leben in dsp_task/trigger_task — dieser Schatten dient
+ * nur der Anzeige und wird beim erfolgreichen Absenden gepflegt. */
+static float s_override_val[32];
+static int   s_override_set[32];
+
+static void cmd_set(const char *name, const char *val)
+{
+    if (!name[0]) {
+        printf("# Tuning-Parameter (set <name> <wert>, gilt bis zum Reboot):\n");
+        for (int i = 0; i < lm_tune_count(); ++i) {
+            const lm_tune_param_t *p = lm_tune_param(i);
+            if ((size_t)i < sizeof(s_override_set) / sizeof(s_override_set[0])
+                && s_override_set[i])
+                printf("#   %-15s %g..%g %-7s = %g (gesetzt)\n",
+                       p->name, (double)p->min, (double)p->max, p->unit,
+                       (double)s_override_val[i]);
+            else
+                printf("#   %-15s %g..%g %s\n",
+                       p->name, (double)p->min, (double)p->max, p->unit);
+        }
+        fflush(stdout);
+        return;
+    }
+
+    const int idx = lm_tune_find(name);
+    if (idx < 0) {
+        printf("# set: '%s' kenne ich nicht — 'set' listet alle\n", name);
+        fflush(stdout);
+        return;
+    }
+    if (!val[0]) {
+        printf("# set: Wert fehlt (set %s <wert>)\n", name);
+        fflush(stdout);
+        return;
+    }
+    char *end = NULL;
+    const float v = strtof(val, &end);
+    if (!end || *end != '\0') {
+        printf("# set: '%s' ist keine Zahl\n", val);
+        fflush(stdout);
+        return;
+    }
+
+    const lm_tune_param_t *p = lm_tune_param(idx);
+    /* Vorab lokal validieren (Grenzen + Konsistenz auf einer Default-Kopie
+     * mit den bisherigen Overrides waere Overkill — die Zieltask prueft beim
+     * Anwenden erneut und meldet ins Log). Hier reichen die Grenzen: */
+    if (v < p->min || v > p->max) {
+        printf("# set: %s muss in [%g, %g] %s liegen\n",
+               p->name, (double)p->min, (double)p->max, p->unit);
+        fflush(stdout);
+        return;
+    }
+
+    const lm_tune_msg_t msg = { idx, v };
+    void *q = (p->target == LM_TUNE_TARGET_SHOT) ? g_tune_dsp_queue
+                                                 : g_tune_trig_queue;
+    if (xQueueSend((QueueHandle_t)q, &msg, 0) != pdTRUE) {
+        printf("# set: Queue voll — kurz warten und erneut\n");
+    } else {
+        printf("# set: %s = %g %s (wirkt ab dem naechsten Schuss, "
+               "bis zum Reboot)\n", p->name, (double)v, p->unit);
+        if ((size_t)idx < sizeof(s_override_set) / sizeof(s_override_set[0])) {
+            s_override_val[idx] = v;
+            s_override_set[idx] = 1;
+        }
+    }
+    fflush(stdout);
+}
+
+static void cmd_last(const shot_json_ctx_t *ctx)
+{
+    if (s_last_n == 0) {
+        printf("# last: noch keine Ergebnisse\n");
+        fflush(stdout);
+        return;
+    }
+    printf("# last: %d Ergebnis(se), aeltestes zuerst\n", s_last_n);
+    for (int i = 0; i < s_last_n; ++i) {
+        const int k = (s_last_head - s_last_n + i + LAST_RESULTS) % LAST_RESULTS;
+        const shot_result_t *r = &s_last[k];
+        const int n = r->valid
+            ? shot_json_shot(s_json, sizeof(s_json), r, ctx)
+            : shot_json_reject(s_json, sizeof(s_json), r, ctx);
+        if (n > 0) { puts(s_json); }
+    }
+    fflush(stdout);
+}
 
 /* Eine JSON-Zeile ausgeben. Bewusst puts() statt ESP_LOGx: Logzeilen tragen
  * Präfixe und Farbcodes, die einen JSON-Parser auf der Gegenseite stören. */
@@ -61,8 +190,9 @@ static void print_cfg(void)
 
 void lm_console_dispatch(const char *line)
 {
-    char arg[24];
-    const lm_cmd_t cmd = lm_console_parse(line, arg, sizeof(arg));
+    char arg[24], arg2[24];
+    const lm_cmd_t cmd = lm_console_parse(line, arg, sizeof(arg),
+                                          arg2, sizeof(arg2));
     shot_json_ctx_t ctx = { lm_now_ms(), LM_GAIN_DB, g_app.debug_mode,
                             LM_FW_VERSION };
 
@@ -84,8 +214,22 @@ void lm_console_dispatch(const char *line)
         fflush(stdout);
         break;
     case LM_CMD_STATS:
-        if (shot_json_stats(s_json, sizeof(s_json), &g_app.stats, &ctx) > 0)
+        if (shot_json_stats(s_json, sizeof(s_json), &g_app.stats,
+                            lm_ring_total(&g_app.ring), &ctx) > 0)
             emit_line(s_json);
+        /* Stack-Watermarks (ADR-59): die 4096/8192 aus app_main sind geraten;
+         * hier steht, wie viel WIRKLICH uebrig ist (Minimum seit Boot, Worte).
+         * Als Kommentar, nicht im JSON — es ist Bring-up-Info, kein Datensatz. */
+        {
+            printf("# stack min frei (Worte):");
+            for (int i = 0; i < LM_TASK_COUNT; ++i)
+                if (g_task_handles[i])
+                    printf(" %s=%u", g_task_names[i],
+                           (unsigned)uxTaskGetStackHighWaterMark(
+                               (TaskHandle_t)g_task_handles[i]));
+            printf("\n");
+            fflush(stdout);
+        }
         break;
     case LM_CMD_STATS_RESET:
         lm_stats_reset(&g_app.stats);
@@ -106,10 +250,21 @@ void lm_console_dispatch(const char *line)
 #endif
         fflush(stdout);
         break;
+    case LM_CMD_REC:
+        cmd_rec();
+        break;
+    case LM_CMD_SET:
+        cmd_set(arg, arg2);
+        break;
+    case LM_CMD_LAST:
+        cmd_last(&ctx);
+        break;
     case LM_CMD_DUMP:
-        /* Spektrogramm-Dump kommt mit Schritt 8 (Tuning-Guide). Der Analyzer
-         * behält das Spektrogramm derzeit nicht über den Aufruf hinaus. */
-        printf("# dump: noch nicht implementiert (Schritt 8)\n");
+        /* Spektrogramm-Dump kommt mit Schritt 8 (Tuning-Guide). Bis dahin:
+         * `rec` + host/tools/rec_extract.py + lm_replay leisten dasselbe und
+         * mehr (voller Host-Replay statt nur Spektrogramm-Bild). */
+        printf("# dump: noch nicht implementiert — nimm 'rec' + lm_replay "
+               "(docs/bedienung.md)\n");
         fflush(stdout);
         break;
     case LM_CMD_UNKNOWN:
@@ -135,6 +290,12 @@ void output_task(void *arg)
          *    reaktiv bleibt). */
         shot_result_t r;
         while (xQueueReceive((QueueHandle_t)g_result_queue, &r, 0) == pdTRUE) {
+            /* Fuer `last` aufheben — die Live-Ausgabe unten kann im Betrieb
+             * ohne PC im USB-Nirwana landen (ADR-59). */
+            s_last[s_last_head] = r;
+            s_last_head = (s_last_head + 1) % LAST_RESULTS;
+            if (s_last_n < LAST_RESULTS) ++s_last_n;
+
             ctx.ts_ms = lm_now_ms();
             ctx.include_diag = g_app.debug_mode;
             const int n = r.valid

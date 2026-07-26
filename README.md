@@ -202,8 +202,10 @@ per `mock` auf der Konsole; `help` zeigt alle Kommandos.
 - [x] 3. `shotdsp` implementieren
 - [x] 3b. Code-Review + Überarbeitung (siehe `docs/entscheidungen.md`)
 - [x] **4. ESP-IDF: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe** (host-verifiziert;
-      IDF-Anbindung geschrieben, aber unkompiliert)
-- [x] 4b/4c. Zweiter Review, Board-Festlegung, Frame-Culling (54 ADRs)
+      baut gegen die echte IDF-v5.2-API — Docker + CI, ADR-60)
+- [x] 4b/4c. Zweiter Review, Board-Festlegung, Frame-Culling
+- [x] 4d/4e. Trigger-Jitter-Fix, IDF-Härtung, `rec`+`lm_replay`, `set`,
+      Diagnose, Remote+CI (60 ADRs)
 - [ ] **5. Hardware-Bring-up: `adc_continuous` + I2S-Trigger am echten Aufbau**
 - [ ] 6. MQTT + HA-Discovery
 - [ ] 7. BLE-Skelett (GATT, Notify)

@@ -14,6 +14,7 @@ idf_component_register(
         "lm_trigger.c"
         "shot_json.c"
         "lm_console.c"
+        "lm_tune.c"
         "mock_signal.c"
     INCLUDE_DIRS "."
     REQUIRES

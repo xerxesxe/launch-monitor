@@ -26,6 +26,9 @@ typedef enum {
     LM_CMD_DUMP,          /* letztes Spektrogramm als CSV */
     LM_CMD_CFG,           /* aktive Tuning-Werte ausgeben */
     LM_CMD_MOCK,          /* einen synthetischen Schuss auslösen */
+    LM_CMD_REC,           /* Ring-Rohdaten als Hex dumpen (ADR-57) */
+    LM_CMD_SET,           /* Laufzeit-Tuning: set <name> <wert> (ADR-58) */
+    LM_CMD_LAST,          /* letzte Ergebnisse erneut ausgeben */
     LM_CMD_UNKNOWN
 } lm_cmd_t;
 
@@ -53,8 +56,10 @@ const char *lm_console_line(const lm_console_t *c);
 int lm_console_overflowed(const lm_console_t *c);
 
 /* Kommando einer Zeile bestimmen. Groß-/Kleinschreibung und umgebende
- * Leerzeichen sind egal. `arg` erhält (optional) das erste Argument. */
-lm_cmd_t lm_console_parse(const char *line, char *arg, size_t arg_len);
+ * Leerzeichen sind egal. `arg` erhält (optional) das erste Argument,
+ * `arg2` das zweite (für `set <name> <wert>`). Beide dürfen NULL sein. */
+lm_cmd_t lm_console_parse(const char *line, char *arg, size_t arg_len,
+                          char *arg2, size_t arg2_len);
 
 /* Hilfetext (mehrzeilig, \n-getrennt). */
 const char *lm_console_help(void);

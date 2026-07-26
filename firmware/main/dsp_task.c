@@ -66,6 +66,26 @@ void dsp_task(void *arg)
         if (xQueueReceive((QueueHandle_t)g_impact_queue, &evt, portMAX_DELAY) != pdTRUE)
             continue;
 
+        /* Laufzeit-Tuning uebernehmen (ADR-58) — VOR der Auswertung, nie
+         * waehrenddessen: die Config muss ueber einen shot_analyze-Lauf
+         * konstant sein. lm_tune_apply_shot validiert (Grenzen, Fenster,
+         * Frame-Budget) und laesst die Config bei Ablehnung unveraendert. */
+        {
+            lm_tune_msg_t m;
+            while (xQueueReceive((QueueHandle_t)g_tune_dsp_queue, &m, 0)
+                   == pdTRUE) {
+                const int rc = lm_tune_apply_shot(&s_cfg, m.idx, m.value);
+                const lm_tune_param_t *p = lm_tune_param(m.idx);
+                if (rc == 0)
+                    ESP_LOGI(TAG, "tune: %s = %g", p ? p->name : "?",
+                             (double)m.value);
+                else
+                    ESP_LOGW(TAG, "tune: %s = %g abgelehnt (rc=%d, Config "
+                                  "unveraendert)", p ? p->name : "?",
+                             (double)m.value, rc);
+            }
+        }
+
         /* 1. Auf den Nachlauf warten. Kurze Schlafintervalle, damit die
          *    Kopier-Deadline (ADR-41) nicht durch groben Tick verschenkt wird. */
         const size_t need = evt.impact_pos + post;
@@ -102,6 +122,12 @@ void dsp_task(void *arg)
             continue;
         }
         lm_stats_count(&g_app.stats, &r);
+
+        /* Auswertungsdauer in die Stats (ADR-59) — die Deadline-Frage aus
+         * ADR-41 beantwortet sich damit per `stats` statt per Debug-Log. */
+        g_app.stats.analyze_last_us = (uint32_t)dt_us;
+        if ((uint32_t)dt_us > g_app.stats.analyze_max_us)
+            g_app.stats.analyze_max_us = (uint32_t)dt_us;
 
         if (g_app.debug_mode)
             ESP_LOGI(TAG, "Auswertung %lld us, valid=%d, reject=%s",

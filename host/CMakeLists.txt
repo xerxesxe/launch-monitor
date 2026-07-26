@@ -58,10 +58,12 @@ add_library(lmcore STATIC
     ${LMCORE_DIR}/lm_trigger.c
     ${LMCORE_DIR}/shot_json.c
     ${LMCORE_DIR}/lm_console.c
+    ${LMCORE_DIR}/lm_tune.c
     ${LMCORE_DIR}/mock_signal.c
 )
 target_include_directories(lmcore PUBLIC ${LMCORE_DIR})
 target_link_libraries(lmcore PUBLIC shotdsp)
 
 enable_testing()
+add_subdirectory(replay)     # vor tests/: test_replay linkt replay_core
 add_subdirectory(tests)

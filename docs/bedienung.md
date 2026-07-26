@@ -80,14 +80,23 @@ Eingabe im `idf.py monitor` (Zeile mit Enter abschließen):
 |---|---|
 | `help`, `?` | Übersicht |
 | `debug on` / `debug off` | Diagnosefelder im JSON, Laufzeitmessung im Log |
-| `stats` | Zähler als JSON |
+| `stats` | Zähler als JSON, plus Stack-Watermarks als Kommentar |
 | `stats reset` | Zähler nullen |
+| `last` | die letzten 4 Ergebnisse erneut ausgeben (ADR-59) |
+| `rec` | Ring-Rohdaten (204,8 ms) als Hex dumpen → siehe Abschnitt 5a |
+| `set` | Tuning-Parameter auflisten |
+| `set <name> <wert>` | Tuning-Parameter setzen — gilt bis zum Reboot (ADR-58) |
 | `cfg` | aktive Tuning-Werte ausgeben |
-| `mock` | einen synthetischen Schuss auslösen |
-| `dump` | Spektrogramm-CSV — **noch nicht implementiert** (Schritt 8) |
+| `mock` | einen synthetischen Schuss auslösen (nur `LM_MOCK_ADC=1`-Build) |
+| `dump` | Spektrogramm-CSV — nimm stattdessen `rec` + `lm_replay` |
 
 Groß-/Kleinschreibung und Leerzeichen sind egal. Überlange Zeilen werden
 verworfen (mit Hinweis), nicht in den Stack geschrieben.
+
+Zu `set`: Grenzen zeigt `set` ohne Argumente. Abgelehnte Werte (außerhalb der
+Grenzen, Fensterüberlappung, Frame-Budget) lassen die aktive Config
+**unverändert** — die Meldung steht dann im Log der Zieltask. Bewährte Werte
+danach in `shot_tuning.h` eintragen; `set` überlebt keinen Reboot.
 
 Ausgabekonvention: Alles, was mit `{` beginnt, ist eine JSON-Zeile für
 Maschinen. Alles mit `#` ist ein Kommentar für Menschen. `I`/`W`/`E` sind
@@ -199,6 +208,53 @@ Signale ohne Hardware ansehen:
 python3 host/tools/synth_shot.py --preset double --csv shot.csv
 python3 host/tools/plot_spectrogram.py shot.csv --profile
 ```
+
+---
+
+## 5a. Echte Schläge am Host auswerten: `rec` + `lm_replay` (ADR-57)
+
+Der schnellste Tuning-Zyklus läuft NICHT über Reflash, sondern über
+Aufzeichnungen: Ein `rec` am Gerät macht jeden echten Schlag zu einer Datei,
+die der Host mit exakt derselben Kette auswertet wie die Firmware.
+
+```bash
+# 1. Am Gerät (Terminal-Log mitschreiben):
+idf.py -p /dev/ttyACM0 monitor | tee log.txt
+#    ... Schlag ausführen, dann auf der Konsole:  rec
+
+# 2. Dump extrahieren (prüft Vollständigkeit, schneidet torn-Samples ab):
+python3 host/tools/rec_extract.py log.txt > schuss.txt
+
+# 3. Am Host auswerten — --scan findet den Impact selbst:
+./build/host/replay/lm_replay schuss.txt
+```
+
+Die Ausgabe ist dieselbe JSON-Zeile wie am Gerät, plus Scan-Zusammenfassung
+(`# Scan: 45 Kandidaten, 12 gueltig | rejects: ...`). Danach: Tuning-Wert in
+`shot_tuning.h` ändern, `cmake --build build/host`, `lm_replay` erneut —
+Sekunden statt Flash-Zyklen. Aufgezeichnete Schläge unter `captures/` (o. ä.)
+einchecken macht sie zu dauerhaften Regressions-Fixtures.
+
+`rec` während des Dumps eingehende Schläge gehen verloren (der Dump blockiert
+die Konsole ~1 s) — erst dumpen, wenn Ruhe ist.
+
+---
+
+## 5b. Firmware bauen ohne Hardware: Docker (ADR-60)
+
+Die komplette Firmware baut im Espressif-Container — nützlich, um Änderungen
+an `main/` gegen die echte IDF-API zu prüfen, bevor ein Board dranhängt:
+
+```bash
+docker run --rm -v "$PWD/firmware:/project" -w /project \
+  espressif/idf:release-v5.2 bash -lc \
+  "idf.py -B build_docker -DSDKCONFIG=build_docker/sdkconfig set-target esp32s3 && \
+   idf.py -B build_docker -DSDKCONFIG=build_docker/sdkconfig build"
+```
+
+Für den Mock-Build zusätzlich `-DLM_MOCK_ADC=1` an den build-Aufruf (eigenes
+`-B build_docker_mock` nehmen, sonst kollidieren die Caches). Die CI
+(`.github/workflows/ci.yml`) macht dasselbe bei jedem Push.
 
 ---
 

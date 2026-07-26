@@ -1,16 +1,13 @@
-# Steckbrett-Aufbau (Platzhalter)
+# Steckbrett-Aufbau → siehe `hardware-aufbau.md`
 
-> **Hinweis:** Dieses Dokument existiert bereits beim Nutzer und wird beim
-> Hardware-Bring-up hier eingepflegt. Solange die Hardware noch nicht
-> eingetroffen ist, dient es nur als Anker für die Verweise aus der
-> Übergabe (`docs/uebergabe.md`, Abschnitt 7/8).
+Dieses Dokument war ein Platzhalter für die Verweise aus
+[`uebergabe.md`](uebergabe.md) (Abschnitt 7/8). Der reale Aufbau steht
+vollständig in **[`hardware-aufbau.md`](hardware-aufbau.md)**: Pinplan,
+Blockaufbau A–D mit Test nach jedem Block, MAX9814-Umbau, Messpunkte und
+Aufbau-Geometrie.
 
-## Erwartete Inhalte (aus der Übergabe)
-
-- Verdrahtung MAX9814 → ADC (GPIO1, ADC1), RC-Filter 10 Ω + 470 µF an 5 V
-- I2S-MEMS-Mikrofon (INMP441-Klasse): WS/GPIO5, SCK/GPIO6, SD/GPIO7, L/R→GND
-- CDM324-IF über 100 nF in den MAX9814 (Mikrofonkapsel entfernt)
-- Gain-Jumper 40/50/60 dB
-- Bring-up-Tests 1–4 (siehe Akzeptanzkriterien Phase 1)
-
-_Sobald das reale Dokument vorliegt, diesen Platzhalter ersetzen._
+Der Platzhalter ist bewusst geleert und nicht bloß stehengelassen: Er nannte den
+alten Pinplan (I2S auf GPIO5/6/7, RC-Filter mit 10 Ω), und beides gilt nicht
+mehr — I2S liegt jetzt auf GPIO11/12/13 (ADR-52), und 10 Ω würden dem CDM324 zu
+viel Spannung wegnehmen. Ein Dokument mit falschen Pins ist schlechter als
+keines, weil man beim Löten dem greifbareren Dokument folgt.

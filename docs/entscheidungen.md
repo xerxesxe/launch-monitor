@@ -886,6 +886,258 @@ blockiert und nicht gewachsen — sonst frisst der Betrieb ohne PC den Heap.
 
 ---
 
+# Zweiter Review (26.07.2026) — ADR-43 bis ADR-50
+
+> **Diese acht Einträge wurden nachgetragen.** Sie entstanden beim zweiten
+> Review, wurden aber nur in den Quelldateien vermerkt und nie hier
+> dokumentiert — acht Verweise zeigten ins Leere. Aufgefallen beim Abgleich
+> „referenzierte gegen dokumentierte ADR-Nummern"; dieser Abgleich lohnt sich
+> als wiederkehrende Prüfung.
+
+## ADR-43 — Ringpuffer: Verfügbarkeit VOR *und* NACH dem Kopieren prüfen
+
+Der schwerste Befund des zweiten Reviews. `lm_ring_snapshot()` prüfte die
+Verfügbarkeit des Fensters nur einmal *vor* dem `memcpy` und meldete danach
+Erfolg — auch wenn der Sampler das Fenster mitten im Kopieren überschrieben
+hatte. Gemessen: **19.837 von 19.999 „erfolgreichen" Snapshots waren
+zerrissen.** Das ist der schlimmste Fehlermodus für ein Messgerät: eine
+plausibel aussehende Falschmessung statt eines Fehlers.
+
+Behoben durch eine Nachprüfung nach dem Kopieren (seqlock-artig): Ist das
+Fenster inzwischen aus dem Ring gelaufen, wird der Snapshot verworfen.
+`total` ist `volatile`, weil `dsp_task` in einer Warteschleife auf Wachstum
+pollt — ohne `volatile` zieht der Optimierer den Ladevorgang aus der Schleife
+(mit `-flto` reproduzierbar) und sie hängt für immer.
+
+Abgesichert durch `test_lm_ring_race.c` — vorher gab es in `host/tests/`
+**keinen einzigen Test mit Nebenläufigkeit**, die zentrale Zusage war also
+ungetestet. Gegenprobe gegen die alte Fassung: 19.304 zerrissene Fenster; mit
+Fix: 0.
+
+## ADR-44 — Trigger: der Hintergrund muss plausibel sein, nicht bloß der Warmlauf abgelaufen
+
+Der Warmlauf (ADR-33) allein genügt nicht. Das I2S liefert nach dem Start
+zunächst Nullen; ist `bg_rms` am Boden, liegt die Auslöseschwelle bei etwa
+−60 dBFS, und der erste Block *echtes Raumrauschen* wird zum Phantom-Schuss —
+direkt nach dem Einschalten, also genau dann, wenn man dem Gerät noch nicht
+traut. Deshalb ist zusätzlich `bg_rms > bg_floor` Bedingung fürs Auslösen.
+Ein NaN im Eingangssignal setzt jetzt `primed = 0` statt `bg_rms = 0`, sonst
+wäre daraus dieselbe Falle geworden.
+
+## ADR-45 — Ringkapazität muss eine Zweierpotenz sein
+
+Die Slot-Abbildung ist `total % capacity`. Bei 40 kHz läuft ein 32-bit-`total`
+nach knapp **30 Betriebsstunden** über. Nur wenn `capacity` eine Zweierpotenz
+ist, gilt `2^32 mod capacity == 0` und die Abbildung bleibt über den Überlauf
+hinweg konsistent — sonst liefert der Snapshot danach still falsche Daten.
+`lm_ring_init()` lehnt andere Kapazitäten jetzt ab, statt sie zu akzeptieren
+und nach 30 Stunden zu lügen.
+
+## ADR-46 — JSON verweigert die Ausgabe bei nicht-endlichen Werten
+
+`nan` und `inf` sind keine JSON-Zahlenliterale; jeder Parser auf der Gegenseite
+bricht daran (verifiziert mit Pythons `json.loads`). Über den aktuellen
+Analysepfad ist das nicht erreichbar — aber ein Serialisierer, der die
+Ausgabegrenze des Systems bildet, darf sich nicht auf die Sauberkeit von fünf
+vorgelagerten Modulen verlassen. `all_finite()` prüft alle Zahlenfelder, und im
+Zweifel wird **nichts** ausgegeben statt etwas Kaputtes.
+
+## ADR-47 — `sdkconfig.defaults`: die Choice setzen, nicht das abgeleitete Symbol
+
+Dort stand `CONFIG_ESP_WIFI_TX_BUFFER_TYPE=0`. Das ist ein abgeleitetes
+int-Symbol **ohne prompt** — `kconfgen` berechnet es aus der Choice neu und
+überschreibt jede Vorgabe. Der Eintrag war also wirkungslos, und zwar
+**stillschweigend**: ESP-IDF warnt bei nicht setzbaren Symbolen in
+`sdkconfig.defaults` nicht (`warn_assign_undef` ist per Default aus). Richtig
+ist `CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y`. Außerdem wurde
+`CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` von 8 auf 16 gezogen — der IDF-Hilfetext
+empfiehlt ausdrücklich mindestens so viele wie statische (Default 10).
+
+**Lehre über den Einzelfall hinaus:** Eine Konfigurationszeile, die nichts tut,
+sieht genauso aus wie eine, die wirkt. Beim ersten echten Build gehört ein Blick
+in das erzeugte `sdkconfig`, nicht in die `.defaults`.
+
+## ADR-48 — `clearerr()` in der Konsolenschleife
+
+USB-Serial/JTAG liest per Default nicht-blockierend und liefert bei „keine
+Daten" −1/`EWOULDBLOCK`. newlib setzt daraufhin `__SERR`; `__srefill` prüft
+dieses Flag nicht, die Schleife funktioniert also dauerhaft
+(quellenverifiziert). `clearerr()` ist reine Härtung: Käme je 0 statt −1, würde
+newlib `__SEOF` setzen und die Konsole wäre **für immer tot** — ein Ausfall, den
+man am Abschlagplatz als „Board hängt" fehldeutet.
+
+## ADR-49 — Zielchip: S3 → C6 → S3
+
+Zwischenzeitlich stand nur ein Seeed XIAO ESP32C6 zur Verfügung, und die
+Firmware wurde darauf umgestellt. Nach der Recherche wurde das wieder
+zurückgenommen (Fortsetzung in ADR-51). Die fünf Gründe gegen den C6:
+
+| Problem | Wirkung |
+|---|---|
+| Keine Hardware-FPU (RV32IMAC) | 13–32 ms pro FFT statt ~0,4 ms → 0,3–0,7 s pro Schuss |
+| Nur ein Anwendungskern | `xTaskCreatePinnedToCore` ignoriert `xCoreID` (ADR-50) |
+| GPIO5/6/7 nicht auf dem Header | nur Test-Pads, zugleich Strapping-/JTAG-Pins |
+| Errata **ADC-1477** (Rev. v0.0/v0.1) | untere **vier ADC-Bits fehlen**, „no workaround" |
+| `esp-dsp` | Assembler nur für Xtensa und P4 → auf dem C6 kein Vorteil |
+
+Ein Raspberry Pi Zero 2 wurde ebenfalls erwogen und an einem harten Blocker
+verworfen: **kein ADC vorhanden.** Er bleibt für Phase 3 interessant
+(Kameraschnittstelle) — `shotdsp` und `lmcore` würden dort ohne Portierung
+laufen, weil sie plattformunabhängig und host-getestet sind. Genau dafür wurde
+der Schnitt so gelegt.
+
+## ADR-50 — Core-Pinning ist auf dem C6 wirkungslos
+
+`CONFIG_FREERTOS_UNICORE` ist dort fest aktiviert, und
+`xTaskCreatePinnedToCore` ignoriert das `xCoreID`-Argument
+**stillschweigend** (so dokumentiert in der IDF-FreeRTOS-Referenz für esp32c6).
+Der Code läuft, tut aber nichts — die Trennung von Messen und Senden hätte über
+Prioritäten und zeitliche Staffelung gelöst werden müssen. Auf dem S3 wirkt das
+Pinning wieder (ADR-42), was mit ein Grund für die Rückkehr war.
+
+---
+
+# Board-Festlegung und Frame-Culling (26.07.2026) — ADR-51 bis ADR-54
+
+## ADR-51 — Waveshare ESP32-S3-Zero, Pinbelegung aus dem Schaltplan
+
+Das Board ist ein **Waveshare ESP32-S3-Zero** (ESP32-S3FH4R2, 4 MB Flash +
+2 MB Quad-PSRAM, 23,5 × 18 mm, USB-C onboard). Händlertitel wie „ESP32-S3 Mini"
+sind mehrdeutig — Waveshare verkauft unter derselben Beschreibung auch den
+**ESP32-S3-Tiny**, der *keinen* USB-Anschluss hat und ein Adapterboard braucht.
+
+Die Belegung ist aus dem **offiziellen Schaltplan** übernommen
+(`files.waveshare.com/wiki/ESP32-S3-Zero/ESP32-S3-Zero-Sch.pdf`), nicht aus
+einem Pinout-Bild abgelesen. Das war nötig, weil die Quellen sich widersprechen:
+Espressifs eigene Arduino-Variante `waveshare_esp32_s3_zero` listet
+`D12..D16 = GPIO37..33` als Header-Pins, während Waveshare schreibt, GPIO33–37
+seien nicht herausgeführt. Der Schaltplan entscheidet die Frage: Die Netze
+`IO33`–`IO37` liegen dort nicht auf der Stiftleiste. **Wer sich auf das
+Variant-File verlässt, lötet auf Pins, die es nicht gibt.**
+
+Aus dem Schaltplan gesichert:
+
+- Hauptleiste `P15`, 18 Pins, durchkontaktiert, Reihenabstand **15,24 mm**
+  (= 6 Rastermaße, damit steckbrettfähig): links `5V, GND, 3V3, GPIO1..GPIO6`,
+  rechts `TX(GPIO43), RX(GPIO44), GPIO13..GPIO7`.
+- **GPIO1–GPIO13 sind komplett auf der Hauptleiste** — damit auch alle zehn
+  ADC1-Kanäle (GPIO1–10).
+- Nur Lötpads, keine Bohrungen: GPIO14–18 (Unterkante), GPIO38–42 + GPIO45
+  (Rückseite). Waveshares FAQ bestätigt das ausdrücklich.
+- `GPIO21` = WS2812-RGB-LED, `GPIO0` = nur BOOT-Taster, `GPIO19/20` = USB.
+- **`5V` ist direkt VBUS**, ohne Schottky-Diode. Das ist besser als beim XIAO
+  C6 (dort nur 4,4–4,7 V), hat aber eine Kehrseite: Wer extern über `5V`
+  einspeist, **während USB steckt**, treibt Strom in den Host zurück. Nie
+  beides gleichzeitig.
+- `3V3` ist der Ausgang eines ME6217C33M5G-LDO, kein Buck-Wandler.
+
+## ADR-52 — I2S auf die ADC2-Pins legen
+
+Der ursprüngliche Plan hatte ADC auf GPIO1 und I2S auf GPIO5/6/7. GPIO5/6/7
+sind aber `ADC1_CH4/5/6`. Da **ADC1 die einzige nutzbare Einheit ist** (Errata
+ADC-183: ADC2 ist auf dem S3 im DMA-Modus defekt), hätte das drei von zehn
+brauchbaren Analogkanälen für drei Digitalsignale verbraucht — Kanäle, die für
+eine I/Q-Erweiterung (ADR-16) gebraucht werden.
+
+Jetzt: **ADC auf GPIO1** (`ADC1_CH0`), **I2S auf GPIO11/12/13**
+(`ADC2_CH0/1/2` — für uns ohnehin wertlos).
+
+Zwei Gewinne, kein Preis:
+
+1. Alle zehn ADC1-Kanäle bleiben frei.
+2. Die I2S-Pins liegen auf der **gegenüberliegenden Reihe**, 15,24 mm vom
+   Analogeingang entfernt, mit `3V3` und `GND` als Nachbarn des Analogpins statt
+   schnellen Flanken. `SCK` taktet mit ~1 MHz; räumlicher Abstand ist die
+   billigste Übersprechdämpfung, die zu haben ist — und die einzige, die man
+   nachträglich nicht mehr bekommt.
+
+## ADR-53 — Die Barrierefreiheit des Ringpuffers ist eine Bedingung, keine Chip-Eigenschaft
+
+ADR-43 begründet, warum `volatile` ohne Speicherbarrieren genügt: ein
+ausgerichteter 32-bit-Zugriff ist atomar, **und Schreiber und Leser laufen auf
+demselben Kern**. Der zweite Teil stand als „auf dem C6 gibt es nur einen Kern"
+im Code — eine Chip-Eigenschaft. Mit der Rückkehr zum S3 (`LM_CORE_DSP = 1`,
+zwei Kerne) wurde daraus stillschweigend eine **Annahme über das Task-Layout**.
+
+Sie hält weiterhin, weil `sampler_task`, `trigger_task` und `dsp_task` alle auf
+`LM_CORE_DSP` gepinnt sind. Aber sie hält nur deshalb. Wer sie trennt, braucht
+Release-/Acquire-Barrieren: Der Xtensa LX7 ordnet Stores über Kerne hinweg
+nicht, `total` könnte also vor den Daten sichtbar werden, auf die es zeigt — der
+Leser hielte ungeschriebene Samples für gültig. Wieder ein Fehler, der Erfolg
+meldet statt zu scheitern.
+
+Festgehalten an drei Stellen: in `lm_ring.h` beim Feld selbst, in `app_main.c`
+über den `xTaskCreatePinnedToCore`-Aufrufen und hier. Eine Compilezeit-Prüfung
+gibt es nicht, weil beide Tasks dasselbe Makro benutzen — der Kommentar ist die
+Absicherung, und deswegen steht er dort, wo man ihn ändern müsste.
+
+## ADR-54 — Frame-Culling: nur die Frames rechnen, die verwendet werden
+
+`sg_compute()` rechnete **alle** Frames des Puffers: bei 160 ms Analysefenster
+und Hop 256 sind das 22. Der Analyzer verwendet aber nur die Frames, die
+**vollständig** in ein Messfenster fallen (ADR-5) — gemessen **8** (5 Schläger,
+3 Ball). **14 von 22 FFTs waren reine Heizung.**
+
+Ein zusammenhängender Bereich hätte nicht genügt: Zwischen Schläger- (bis
+−3 ms) und Ballfenster (ab 0 ms) liegt eine Lücke, die zusammen mit der
+Framebreite von 25,6 ms vier weitere Frames unbrauchbar macht. Die Auswahl ist
+deshalb eine Liste von Frame-Indizes, nicht ein Intervall.
+
+**Umsetzung.** `sg_params_t` bekommt eine optionale Frame-Auswahl,
+`sg_spectrogram_t` trägt die Rückabbildung `frame_idx`. Entscheidend ist, dass
+`sg_frame_time_ms()`/`sg_frame_start_ms()` die Auflösung intern machen: Der
+Analyzer arbeitet weiter mit Zeilenindizes und bekommt automatisch die richtige
+Zeit. Ohne das hätte jede Zeitberechnung im Analyzer den Offset addieren müssen
+— und die eine Stelle, die es vergisst, verschiebt die Regression um 6,4 ms pro
+Frame, ohne dass ein Wert unplausibel aussieht.
+
+Zwei Vorkehrungen gegen genau die Fehler, die diese Optimierung gefährlich
+machen:
+
+1. **Die Fensterbedingung existiert nur einmal.** `frame_in_window()` wird von
+   der Vorauswahl *und* von `collect_window()` benutzt. Zwei Kopien derselben
+   Ungleichung, die auseinanderdriften, wären der wahrscheinlichste Weg, hier
+   still Stützstellen zu verlieren. Der Test hält fest:
+   `fft_frames == club_frames + ball_frames`.
+2. **Abschneiden ist verboten.** `select_frames()` gibt die Zahl der *passenden*
+   Frames zurück, auch wenn nur `max_frames` geschrieben wurden; der Aufrufer
+   scheitert dann hart. Würde die Auswahl stumm gekappt, verlöre man das
+   Ballfenster (es liegt am Ende) und ein guter Schuss käme als `no_ball_peak`
+   heraus. Eine gesetzte, aber leere Auswahl ist ebenfalls ein Fehler und nicht
+   „dann eben alles".
+
+**Was es bringt** — gemessen, nicht geschätzt:
+
+| Puffer | vorher | jetzt |
+|---|---|---|
+| Spektrogramm `mag` | 59.508 B | 22.572 B |
+| `cplx` + `win` + `twiddle` | 16.384 B | 16.384 B |
+| `peak_scratch` | 2.052 B | 2.052 B |
+| `t/v/snr/bin/frame_sel` | 580 B | 220 B |
+| Snapshot (float) | 32.768 B | 25.600 B |
+| ADC-Ring (uint16) | 16.384 B | 16.384 B |
+| **Summe** | **124,7 KiB** | **81,3 KiB** |
+
+**43,4 KiB gespart (35 %)**, und die Rechenzeit sinkt auf 8/22 ≈ 36 % — auf dem
+S3 unkritisch, aber es ist der Unterschied zwischen „knapp" und „komfortabel",
+wenn WLAN, MQTT und BLE dazukommen.
+
+Zwei Nebenbefunde, die dabei mit erledigt wurden:
+
+- **`LM_SG_MAX_FRAMES` ist jetzt eine Formel** aus den Fenstergrenzen, keine
+  gepflegte 29. Die Grenzen sind TUNING-Werte; eine feste Zahl wäre beim ersten
+  Nachziehen am Abschlagplatz zu klein geworden, und dann meldet `shot_analyze`
+  `SHOT_REJ_SPECTROGRAM` statt zu messen.
+- **Der Snapshot-Puffer war mit `LM_RING_SAMPLES` dimensioniert** (8192), obwohl
+  nur `pre + post` = 6400 gebraucht werden. Der Ring ist absichtlich größer als
+  das Fenster — das ist die Kopierreserve aus ADR-41 und kein Grund, den
+  Snapshot mitzuvergrößern. Zusätzlich rechnete `dsp_task` `pre`/`post` per
+  Float nach, während der Puffer separat dimensioniert war: zwei Rechenwege für
+  dieselbe Größe. Jetzt beide aus `LM_WINDOW_PRE_SAMPLES`/`_POST_SAMPLES`, plus
+  ein `_Static_assert` gegen die Ringgröße.
+
+---
+
 ## Offene Punkte nach Schritt 4
 
 Zusätzlich zu den Punkten oben:

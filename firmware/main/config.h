@@ -19,48 +19,67 @@
 #include "shot_tuning.h"
 
 /* ======================================================================
- * 1. Pinbelegung — Seeed Studio XIAO ESP32C6
+ * 1. Pinbelegung — Waveshare ESP32-S3-Zero (ESP32-S3FH4R2)
  *
- * ⚠ CHIPWECHSEL (ADR-49): Geplant war ein ESP32-S3 Mini mit GPIO1/5/6/7.
- * Vorhanden ist ein XIAO ESP32C6. Dort sind GPIO5/6/7 GAR NICHT auf den
- * Header geführt (nur auf Test-Pads unten) und zugleich Strapping-/JTAG-Pins.
- * Der Pinplan ist deshalb neu — Details und Belege in docs/hardware-aufbau.md.
+ * Belegt aus dem OFFIZIELLEN SCHALTPLAN (ADR-51), nicht aus einem
+ * Pinout-Bild geraten:
+ * files.waveshare.com/wiki/ESP32-S3-Zero/ESP32-S3-Zero-Sch.pdf
  *
- * Board-Label -> GPIO:
- *   D0/A0=0  D1/A1=1  D2/A2=2  D3=21  D4/SDA=22  D5/SCL=23
- *   D6/TX=16 D7/RX=17 D8/SCK=19 D9/MISO=20 D10/MOSI=18
+ * Die 18-polige Hauptleiste P15 (durchkontaktierte Löcher, 15,24 mm
+ * Reihenabstand, also steckbrettfähig):
  *
- * NICHT benutzen:
- *   GPIO15  Onboard-LED + Strapping
- *   GPIO9   BOOT-Taster + Strapping
- *   GPIO12/13  USB D-/D+ (die Konsole!)
- *   GPIO14  Antennenumschalter (Keramik <-> U.FL)
- *   GPIO3   Power-Enable des Antennenschalters -> ADC1_CH3 fällt weg
- *   GPIO4/5/8  Strapping-Pins (Seeeds Schaltplan warnt selbst)
- *   GPIO0   ADC1_CH0, aber für Seeeds Batteriemessung vorgesehen
- *   GPIO10/11, 24-30  im QFN32-Package nicht vorhanden
+ *   linke Reihe               rechte Reihe
+ *   ------------------        ------------------
+ *   1  5V   (= VBUS)          1  TX  (GPIO43, über 499 R)
+ *   2  GND                    2  RX  (GPIO44)
+ *   3  3V3  (LDO-Ausgang)     3  GPIO13
+ *   4  GPIO1                  4  GPIO12
+ *   5  GPIO2                  5  GPIO11
+ *   6  GPIO3                  6  GPIO10
+ *   7  GPIO4                  7  GPIO9
+ *   8  GPIO5                  8  GPIO8
+ *   9  GPIO6                  9  GPIO7
+ *
+ * NICHT auf der Leiste, nur als Lötpads: GPIO14-18 (Unterkante),
+ * GPIO38-42 + GPIO45 (Rückseite).
+ *
+ * NICHT herausgeführt / belegt:
+ *   GPIO0        BOOT-Taster (nur Taster, kein Pad)
+ *   GPIO19/20    USB D-/D+ — die Konsole
+ *   GPIO21       WS2812-RGB-LED onboard
+ *   GPIO26-32    interner QSPI-Flash
+ *   GPIO33-37    laut Waveshare nicht herausgeführt
+ *   GPIO47/48    nur am Chip
  * ====================================================================== */
 
-/* MAX9814 OUT -> ADC. Der C6 hat NUR ADC1 (7 Kanäle auf GPIO0-6), praktisch
- * erreichbar sind auf dem XIAO aber nur GPIO0/1/2. GPIO2 = ADC1_CH2 ist der
- * sauberste: keine Zweitfunktion, die stört.
+/* MAX9814 OUT -> ADC.
  *
- * Immerhin: Das S3-Errata ADC-183 (ADC2 im DMA-Modus defekt) hat auf dem C6
- * kein Gegenstück, weil es überhaupt nur eine ADC-Einheit gibt.
+ * ADC1 ist Pflicht: Errata ADC-183 — ADC2 ist auf dem S3 im DMA-Modus
+ * defekt und liefert dort keine brauchbaren Daten. ADC1 liegt auf
+ * GPIO1-10 (CH0-CH9), alle zehn sind auf P15 herausgeführt.
  *
- * ⚠ ABER: Errata ADC-1477 — auf Chip-Revision v0.0/v0.1 fehlen die unteren
- * VIER Bit des ADC (effektiv 8 statt 12 Bit), OHNE Workaround. Revision vor
- * dem Aufbau prüfen: `esptool.py chip_id`. Ab v0.2 behoben. */
-#define LM_PIN_ADC_RADAR            2       /* D2/A2 = GPIO2 = ADC1_CH2 */
+ * GPIO1 = ADC1_CH0. Gewählt, weil es direkt neben 3V3 und GND liegt: die
+ * analoge Signalleitung bekommt damit den kürzest möglichen Rückweg, und
+ * die beiden Nachbarpins führen Gleichspannung statt schneller Flanken. */
+#define LM_PIN_ADC_RADAR            1       /* links Pos. 4, ADC1_CH0 */
 
-#define LM_PIN_I2S_WS               21      /* D3        */
-#define LM_PIN_I2S_SCK              22      /* D4 / SDA  */
-#define LM_PIN_I2S_SD               23      /* D5 / SCL  */
+/* I2S bewusst auf GPIO11/12/13 = ADC2_CH0/CH1/CH2 (ADR-52).
+ *
+ * Zwei Gründe. Erstens: ADC2 ist wegen ADC-183 für uns ohnehin unbrauchbar,
+ * diese drei Pins kosten also nichts — auf GPIO5/6/7 (dem ursprünglichen
+ * Plan) hätten sie drei nutzbare ADC1-Kanäle blockiert. Zweitens liegen sie
+ * auf der GEGENÜBERLIEGENDEN Reihe, 15,24 mm vom Analogpin entfernt. SCK
+ * taktet mit ~1 MHz; dieser Abstand ist die billigste Übersprechdämpfung,
+ * die zu haben ist. */
+#define LM_PIN_I2S_WS               11      /* rechts Pos. 5 */
+#define LM_PIN_I2S_SCK              12      /* rechts Pos. 4 */
+#define LM_PIN_I2S_SD               13      /* rechts Pos. 3 */
 /* I2S L/R fest auf GND verdrahtet -> linker Kanal (kein Pin) */
 
-/* D6/GPIO16 und D7/GPIO17 bleiben frei — das ist UART0 und damit die
- * Notfall-Konsole, falls USB-Serial/JTAG Probleme macht. D8/D9/D10 bleiben
- * frei für SPI (späteres Display). */
+/* GPIO43/44 (TX/RX) bleiben frei — UART0 und damit die Notfall-Konsole,
+ * falls USB-Serial/JTAG Probleme macht. GPIO2-10 bleiben frei: neun
+ * ADC1-Kanäle für einen zweiten Radarkanal (I/Q, siehe ADR-16) oder ein
+ * Display. */
 
 /* ======================================================================
  * 2. ADC
@@ -73,9 +92,9 @@
  * Praktische Folge: Gain lieber zu niedrig als zu hoch wählen.
  * ====================================================================== */
 #define LM_ADC_BITS                 12
-/* ADC_ATTEN_DB_12: auf dem C6 nutzbar bis 3300 mV (etwas besser als die
- * 3100 mV des S3). ACHTUNG: Das Enum ADC_ATTEN_DB_12 existiert erst ab
- * ESP-IDF v5.2 (bzw. v5.1.3/v5.0.5) — davor heißt es ADC_ATTEN_DB_11. */
+/* ADC_ATTEN_DB_12: auf dem S3 nutzbar bis ~3100 mV. ACHTUNG: Das Enum
+ * ADC_ATTEN_DB_12 existiert erst ab ESP-IDF v5.2 (bzw. v5.1.3/v5.0.5) —
+ * davor heißt es ADC_ATTEN_DB_11. */
 #define LM_ADC_ATTEN_DB             12
 
 /* Ringpuffer. 8192 Samples @ 40 kHz = 204,8 ms. Das Analysefenster braucht
@@ -85,9 +104,16 @@
 
 /* ======================================================================
  * 3. Impact-Trigger (I2S-MEMS, INMP441-Klasse)
+ *
+ * Schwelle, Sperrzeit, Warmlauf und Hysterese stehen NICHT hier, sondern in
+ * shot_tuning.h — lm_trigger ist host-getestet, und die Testsuite muss
+ * dieselben Werte sehen wie die Firmware (ADR-8). Hier bleibt nur die
+ * Samplerate, weil die eine Hardware-Eigenschaft ist.
+ *
+ * (Vorher standen LM_TRIGGER_THRESHOLD_DB und LM_TRIGGER_DEBOUNCE_MS
+ * zusätzlich hier. Die Werte waren gleich, also blieb es unbemerkt —
+ * genau der Fehlermodus, gegen den ADR-8 geschrieben wurde.)
  * ====================================================================== */
-#define LM_TRIGGER_THRESHOLD_DB     20.0f   /* TUNING: über gleitendem RMS */
-#define LM_TRIGGER_DEBOUNCE_MS      500     /* TUNING */
 #define LM_I2S_SAMPLE_RATE_HZ       16000   /* Trigger braucht keine Bandbreite */
 
 /* ======================================================================
@@ -100,8 +126,10 @@
  * ====================================================================== */
 
 /* USB-Serial/JTAG hat KEINE Baudrate — der S3 hängt mit GPIO19/20 direkt am
- * USB-C, es gibt keinen Bridge-Chip. Der Wert gilt nur, wenn stattdessen
- * UART0 (GPIO43/44 auf J3) als Zweitkanal benutzt wird. */
+ * USB-C, es gibt keinen Bridge-Chip (Waveshare bestätigt: "does not employ a
+ * USB to UART chip"). Der Wert gilt nur, wenn stattdessen UART0 als
+ * Zweitkanal benutzt wird: GPIO43/44, die beiden obersten Pins der rechten
+ * Reihe, auf dem Board mit TX/RX bedruckt. */
 #define LM_UART_BAUD                115200
 
 #define LM_MQTT_TOPIC_SHOT          "launchmonitor/shot"
@@ -117,15 +145,13 @@
  * WLAN/BLE stören den ADC. Messen und Senden werden zeitlich getrennt:
  * erst auswerten, dann publizieren.
  *
- * ⚠ CORE-PINNING IST AUF DEM C6 WIRKUNGSLOS (ADR-50): Der C6 hat nur EINEN
- * Anwendungskern, CONFIG_FREERTOS_UNICORE ist fest aktiviert, und
- * xTaskCreatePinnedToCore ignoriert das xCoreID-Argument STILLSCHWEIGEND
- * (so dokumentiert in der IDF-FreeRTOS-Referenz für esp32c6). Die Werte
- * unten bleiben nur, damit derselbe Code auf einem S3 sinnvoll bliebe.
- * Die Trennung Messen/Senden muss auf dem C6 über Prioritäten und zeitliche
- * Staffelung gelöst werden — offener Punkt für Schritt 6.
+ * Der S3 hat zwei Anwendungskerne, Core-Pinning wirkt hier also wirklich
+ * (auf dem zwischenzeitlich erwogenen C6 wäre es stillschweigend ignoriert
+ * worden — ADR-50, mit ein Grund für die Rückkehr zum S3).
+ * Kern 1: Messen und Rechnen. Kern 0: WLAN/BLE-Stack, der dort ohnehin
+ * seine eigenen Tasks hat.
  * ====================================================================== */
-#define LM_CORE_DSP                 0
+#define LM_CORE_DSP                 1
 #define LM_CORE_NET                 0
 #define LM_PRIO_SAMPLER             20
 #define LM_PRIO_TRIGGER             19

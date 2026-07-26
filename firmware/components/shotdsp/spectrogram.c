@@ -112,7 +112,7 @@ int sg_compute(const float *samples, size_t n, const sg_params_t *p,
 {
     if (out) {
         out->n_frames = 0; out->n_bins = 0; out->mag = NULL;
-        out->fft_size = 0; out->two_sided = 0;
+        out->fft_size = 0; out->two_sided = 0; out->frame_idx = NULL;
     }
     if (!samples || !p || !s || !out) return -1;
     if (!s->ready) return -1;                       /* sg_init() vergessen */
@@ -122,11 +122,29 @@ int sg_compute(const float *samples, size_t n, const sg_params_t *p,
 
     const int fft = p->fft_size;
     const int n_bins = SG_BINS(fft);
-    const int n_frames = sg_frame_count(n, fft, p->hop);
-    if (n_frames < 1) return -1;
-    if (n_frames > s->max_frames) return -1;        /* Deckel statt OOM */
+    const int n_total = sg_frame_count(n, fft, p->hop);
+    if (n_total < 1) return -1;
 
-    for (int f = 0; f < n_frames; ++f) {
+    /* Frame-Auswahl (ADR-54) prüfen, bevor irgendetwas gerechnet wird.
+     * Eine gesetzte, aber leere Auswahl ist ein FEHLER und kein "dann eben
+     * alles": Sonst würde ein Aufrufer, dessen Auswahl leer läuft, unbemerkt
+     * die volle Berechnung anstoßen — teuer und irreführend. */
+    if (p->frames && p->n_frames_sel <= 0) return -1;
+    const int *sel = p->frames;
+    const int n_frames = sel ? p->n_frames_sel : n_total;
+    if (n_frames > s->max_frames) return -1;        /* Deckel statt OOM */
+    if (sel) {
+        for (int i = 0; i < n_frames; ++i) {
+            if (sel[i] < 0 || sel[i] >= n_total) return -1;
+            /* Streng aufsteigend: sonst läuft die Zeitachse rückwärts und die
+             * Regression im Analyzer fittet gegen eine unsortierte t-Achse —
+             * das liefert Zahlen, aber falsche. Lieber hart scheitern. */
+            if (i > 0 && sel[i] <= sel[i - 1]) return -1;
+        }
+    }
+
+    for (int i = 0; i < n_frames; ++i) {
+        const int f = sel ? sel[i] : i;
         const size_t start = (size_t)f * (size_t)p->hop;
         float *c = s->cplx;
         for (int i = 0; i < fft; ++i) {
@@ -134,7 +152,9 @@ int sg_compute(const float *samples, size_t n, const sg_params_t *p,
             c[2 * i + 1] = 0.0f;
         }
         sg_fft_forward(c, fft, s->twiddle);
-        float *row = &s->mag[(size_t)f * (size_t)n_bins];
+        /* Zeile i, NICHT Zeile f: mag ist dicht gepackt, die Zuordnung zum
+         * globalen Frame trägt frame_idx. */
+        float *row = &s->mag[(size_t)i * (size_t)n_bins];
         for (int b = 0; b < n_bins; ++b) {
             const float re = c[2 * b], im = c[2 * b + 1];
             row[b] = sqrtf(re * re + im * im);
@@ -148,6 +168,7 @@ int sg_compute(const float *samples, size_t n, const sg_params_t *p,
     out->two_sided = 0;
     out->sample_rate_hz = p->sample_rate_hz;
     out->mag = s->mag;
+    out->frame_idx = sel;
     return 0;
 }
 
@@ -160,17 +181,38 @@ float sg_bin_hz(const sg_spectrogram_t *sg, int bin)
     return (float)bin * step;
 }
 
+float sg_frame_start_ms_at(int frame, int hop, float sample_rate_hz)
+{
+    if (sample_rate_hz <= 0.0f) return 0.0f;
+    return 1000.0f * (float)frame * (float)hop / sample_rate_hz;
+}
+
+float sg_frame_time_ms_at(int frame, int hop, int fft_size,
+                          float sample_rate_hz)
+{
+    if (sample_rate_hz <= 0.0f) return 0.0f;
+    const float center = (float)frame * (float)hop + (float)fft_size * 0.5f;
+    return 1000.0f * center / sample_rate_hz;
+}
+
+/* Zeilenindex -> globaler Frame. Die einzige Stelle, die frame_idx auflöst. */
+static int global_frame(const sg_spectrogram_t *sg, int frame)
+{
+    return sg->frame_idx ? sg->frame_idx[frame] : frame;
+}
+
 float sg_frame_start_ms(const sg_spectrogram_t *sg, int frame)
 {
     if (!sg || sg->sample_rate_hz <= 0.0f) return 0.0f;
-    return 1000.0f * (float)frame * (float)sg->hop / sg->sample_rate_hz;
+    return sg_frame_start_ms_at(global_frame(sg, frame), sg->hop,
+                                sg->sample_rate_hz);
 }
 
 float sg_frame_time_ms(const sg_spectrogram_t *sg, int frame)
 {
     if (!sg || sg->sample_rate_hz <= 0.0f) return 0.0f;
-    const float center = (float)frame * (float)sg->hop + (float)sg->fft_size * 0.5f;
-    return 1000.0f * center / sg->sample_rate_hz;
+    return sg_frame_time_ms_at(global_frame(sg, frame), sg->hop, sg->fft_size,
+                               sg->sample_rate_hz);
 }
 
 float sg_mag_at(const sg_spectrogram_t *sg, int frame, int bin)

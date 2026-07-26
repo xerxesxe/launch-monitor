@@ -298,6 +298,49 @@ typedef struct {
  * Ein Frame zählt nur, wenn er VOLLSTÄNDIG im Fenster liegt (ADR-5) — die
  * Frame-Mitte allein würde bei 25,6 ms Framebreite Schlägerenergie von vor
  * dem Impact ins Ballfenster lassen. */
+/* Liegt ein Frame VOLLSTÄNDIG im Fenster [w0, w1]? Beide Zeiten relativ zum
+ * Impact. Diese Bedingung muss mit der in collect_window() Zeichen für Zeichen
+ * übereinstimmen — sonst rechnet die Vorauswahl (ADR-54) einen Frame nicht, den
+ * collect_window haben will, und das Ergebnis ändert sich stillschweigend.
+ * Deshalb genau EINE Funktion, von beiden Seiten benutzt. */
+static int frame_in_window(float f_start, float frame_len, float w0, float w1)
+{
+    const float f_end = f_start + frame_len;
+    return !(f_start < w0 - 1e-3f || f_end > w1 + 1e-3f);
+}
+
+/* Frame-Vorauswahl (ADR-54).
+ *
+ * sg_compute() rechnete bisher ALLE Frames des Puffers — bei 160 ms Fenster
+ * 22 Stück. Verwendet werden aber nur die, die vollständig in eines der beiden
+ * Messfenster fallen: ~8. Die restlichen 14 FFTs kosten Rechenzeit UND
+ * Spektrogramm-RAM, ohne je gelesen zu werden. Die Lücke zwischen
+ * Schläger- und Ballfenster (hier -3..0 ms plus Framebreite) ist der größte
+ * Block davon, deshalb reicht ein zusammenhängender Bereich nicht — es müssen
+ * zwei getrennte sein.
+ *
+ * Rückgabe: Anzahl PASSENDER Frames — auch wenn davon nur max_sel in sel[]
+ * geschrieben wurden. Der Aufrufer MUSS deshalb gegen max_sel prüfen: still
+ * abschneiden hieße, das Ballfenster (das am Ende liegt) zu verlieren und einen
+ * gültigen Schuss als `no_ball_peak` zu melden. */
+static int select_frames(int n_total, int hop, float fs,
+                         float impact_ms, float frame_len,
+                         const shot_config_t *cfg, int *sel, int max_sel)
+{
+    int k = 0, want = 0;
+    for (int f = 0; f < n_total; ++f) {
+        const float f_start = sg_frame_start_ms_at(f, hop, fs) - impact_ms;
+        if (frame_in_window(f_start, frame_len,
+                            cfg->club_win_start_ms, cfg->club_win_end_ms) ||
+            frame_in_window(f_start, frame_len,
+                            cfg->ball_win_start_ms, cfg->ball_win_end_ms)) {
+            ++want;
+            if (k < max_sel) sel[k++] = f;
+        }
+    }
+    return want;
+}
+
 static void collect_window(const sg_spectrogram_t *sg, const shot_config_t *cfg,
                            shot_scratch_t *scratch, float impact_ms,
                            float frame_len, float bin_hz,
@@ -309,8 +352,7 @@ static void collect_window(const sg_spectrogram_t *sg, const shot_config_t *cfg,
 
     for (int f = 0; f < sg->n_frames; ++f) {
         const float f_start = sg_frame_start_ms(sg, f) - impact_ms;
-        const float f_end   = f_start + frame_len;
-        if (f_start < w0 - 1e-3f || f_end > w1 + 1e-3f) continue;
+        if (!frame_in_window(f_start, frame_len, w0, w1)) continue;
         ++st->win_frames;
         if (st->n >= scratch->max_frames) break;        /* Scratch-Deckel */
 
@@ -342,6 +384,7 @@ int shot_analyze(const float *samples, size_t n, size_t impact_index,
         out->club_speed_ms = 0.0f; out->ball_speed_ms = 0.0f;
         out->smash = 0.0f; out->smash_uncertain = 0;
         out->conf_club = 0.0f; out->conf_ball = 0.0f;
+        out->fft_frames = 0;
         out->club_frames = 0; out->ball_frames = 0;
         out->club_slope_ms_per_ms = 0.0f; out->ball_slope_ms_per_ms = 0.0f;
         out->club_fit_quality = 0.0f; out->ball_fit_quality = 0.0f;
@@ -356,7 +399,41 @@ int shot_analyze(const float *samples, size_t n, size_t impact_index,
     if (fs <= 0.0f || k <= 0.0f) return -1;
     if (impact_index >= n) return -1;
 
-    sg_params_t sp = { cfg->fft_size, cfg->fft_hop, fs };
+    const float impact_ms  = 1000.0f * (float)impact_index / fs;
+    const float frame_len  = 1000.0f * (float)cfg->fft_size / fs;
+    const float bin_hz     = fs / (float)cfg->fft_size;
+    const float nyq        = fs * 0.5f;
+
+    /* Erst auswählen, dann rechnen (ADR-54). Die Auswahl kostet n_total
+     * Float-Vergleiche und spart typisch 14 von 22 FFTs. */
+    const int n_total = sg_frame_count(n, cfg->fft_size, cfg->fft_hop);
+    if (n_total < 1) {
+        out->reject = SHOT_REJ_SPECTROGRAM;
+        return -1;
+    }
+    const int n_sel = select_frames(n_total, cfg->fft_hop, fs, impact_ms,
+                                    frame_len, cfg, scratch->frame_sel,
+                                    scratch->max_frames);
+    if (n_sel < 1) {
+        /* Kein Frame passt vollständig in ein Messfenster — der Puffer ist zu
+         * kurz oder der Impact liegt zu nah am Rand. Kein Spektrogramm-Fehler:
+         * die Auswertung lief, sie hat nur nichts zu messen gefunden. Damit
+         * verhält es sich genau wie vor dem Culling, wo alle Frames gerechnet
+         * und dann von collect_window verworfen wurden. */
+        out->reject = SHOT_REJ_NO_BALL_PEAK;
+        return 0;
+    }
+    if (n_sel > scratch->max_frames) {
+        /* Mehr passende Frames als Platz. Vor dem Culling scheiterte hier
+         * sg_compute am selben Deckel; hart scheitern ist richtig, weil eine
+         * abgeschnittene Auswahl das Ballfenster verlieren und einen guten
+         * Schuss als "kein Ball" abstempeln würde. */
+        out->reject = SHOT_REJ_SPECTROGRAM;
+        return -1;
+    }
+
+    sg_params_t sp = { cfg->fft_size, cfg->fft_hop, fs,
+                       scratch->frame_sel, n_sel };
     sg_spectrogram_t sg;
     if (sg_compute(samples, n, &sp, scratch->sg, &sg) != 0) {
         out->reject = SHOT_REJ_SPECTROGRAM;
@@ -366,11 +443,7 @@ int shot_analyze(const float *samples, size_t n, size_t impact_index,
         out->reject = SHOT_REJ_SPECTROGRAM;
         return -1;
     }
-
-    const float impact_ms  = 1000.0f * (float)impact_index / fs;
-    const float frame_len  = 1000.0f * (float)cfg->fft_size / fs;
-    const float bin_hz     = fs / (float)cfg->fft_size;
-    const float nyq        = fs * 0.5f;
+    out->fft_frames = sg.n_frames;
 
     /* Suchbänder aus den Plausibilitätsbändern ableiten: ein Club-Peak kann
      * nicht schneller sein als club_v_max. Das verhindert, dass ein

@@ -108,6 +108,7 @@ typedef struct {
     float *v;                 /* >= max_frames */
     float *snr;               /* >= max_frames */
     int   *bin;               /* >= max_frames */
+    int   *frame_sel;         /* >= max_frames — Frame-Vorauswahl (ADR-54) */
     int    max_frames;
 } shot_scratch_t;
 
@@ -117,8 +118,9 @@ typedef struct {
     static float name##_v[FRAMES];                                            \
     static float name##_s[FRAMES];                                            \
     static int   name##_b[FRAMES];                                            \
+    static int   name##_fs[FRAMES];                                           \
     static shot_scratch_t name = { (sg_ptr), name##_pk, name##_t, name##_v,   \
-                                   name##_s, name##_b, (FRAMES) }
+                                   name##_s, name##_b, name##_fs, (FRAMES) }
 
 typedef struct {
     int   valid;             /* 1 = Ballgeschwindigkeit gemessen */
@@ -134,6 +136,7 @@ typedef struct {
     float conf_ball;
 
     /* Diagnose (Debug-Ausgabe, Tuning am Aufbau) */
+    int   fft_frames;        /* tatsächlich gerechnete FFTs (ADR-54) */
     int   club_frames, ball_frames;
     float club_slope_ms_per_ms, ball_slope_ms_per_ms;
     float club_fit_quality, ball_fit_quality;   /* R^2, 0..1 */

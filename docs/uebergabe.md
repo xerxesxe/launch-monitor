@@ -24,10 +24,12 @@
 > | 6 Repo-Struktur | `shot_tuning.h` als einzige Tuning-Quelle, Scratch-basierte APIs | Tuning-Werte waren doppelt gepflegt bzw. unerreichbar; 17 mallocs pro Schuss (ADR-8, ADR-14) |
 > | 2 Hardware „512 KB SRAM" | der S3 Mini hat **auch 2 MB Quad-PSRAM** (ESP32-S3FH4R2) | in Phase 1 nicht aktiviert, aber Reserve (ADR-14) |
 > | — (fehlte) | eigene Partitionstabelle, 240 MHz, `-O2` | sonst bricht der Build in Schritt 6/7 ab bzw. läuft 3–4,5× zu langsam (ADR-25, ADR-26) |
+> | 2 MCU „ESP32-S3 Mini (z. B. Wemos)" | **Waveshare ESP32-S3-Zero** | das tatsächlich beschaffte Board; Belegung aus dem Schaltplan belegt (ADR-51) |
+> | 7 Pinbelegung I2S GPIO5/6/7 | **GPIO11/12/13** | GPIO5/6/7 sind ADC1-Kanäle und damit zu wertvoll; ADC2 ist per Errata ohnehin unbrauchbar (ADR-52) |
+> | 4 „alle Frames des Fensters" | nur die Frames in den Messfenstern | 14 von 22 FFTs wurden nie gelesen; 43,4 KiB RAM gespart (ADR-54) |
 >
-> Was **unverändert gilt**: Hardware-Auswahl, Pinbelegung, Sampling mit 40 kHz,
-> FFT 1024 mit Hann, die Task-Architektur, die Mock-First-Teststrategie und die
-> Akzeptanzkriterien.
+> Was **unverändert gilt**: Sampling mit 40 kHz, FFT 1024 mit Hann, die
+> Task-Architektur, die Mock-First-Teststrategie und die Akzeptanzkriterien.
 
 ---
 

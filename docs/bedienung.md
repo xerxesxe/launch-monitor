@@ -39,7 +39,11 @@ Ein paar Fallen, die Zeit kosten können:
 - Kommt das Board nicht in den Bootloader: BOOT (GPIO0) halten, RESET tippen.
 - **USB-Serial/JTAG hat keine Baudrate.** Eine Baudraten-Angabe im Monitor ist
   wirkungslos. `LM_UART_BAUD` in `config.h` gilt nur, wenn stattdessen UART0
-  (GPIO43/44 auf J3) als Zweitkanal benutzt wird.
+  als Zweitkanal benutzt wird: GPIO43/44, auf dem ESP32-S3-Zero die beiden
+  obersten Pins der rechten Reihe, dort mit TX/RX bedruckt.
+- **Der Host-Build braucht CMake ≥ 3.16.** Ist keins installiert (`cmake`
+  nicht gefunden), geht es ohne root: `pip install --user cmake`. Das war auf
+  dieser Maschine nötig.
 
 ---
 
@@ -223,6 +227,10 @@ Erwartete Stolpersteine beim ersten `idf.py build`:
 Trigger-Jitter, Genauigkeit gegen eine echte Referenz, Verhalten bei
 WLAN-Aktivität.
 
-⚠ **Vor dem Löten:** Bei einem S3 Mini **Pro** kollidiert GPIO7 mit dem
-VDD-Gate der WS2812. Dann müssen die I2S-Pins wandern (z. B. GPIO13/14/21) —
-alle Pins stehen zentral in [`firmware/main/config.h`](../firmware/main/config.h).
+⚠ **Vor dem Löten:** Der Pinplan gilt für den **Waveshare ESP32-S3-Zero**
+(ADR-51/52) — ADC auf GPIO1, I2S auf GPIO11/12/13. Bei einem anderen S3-Board
+zuerst abgleichen, welche Pins dort überhaupt herausgeführt sind und ob eine
+Onboard-Funktion dazwischenliegt; die WS2812 sitzt beim Zero auf GPIO21, bei
+anderen Boards oft auf GPIO7 oder GPIO8. Alle Pins stehen zentral in
+[`firmware/main/config.h`](../firmware/main/config.h), der Aufbau in
+[`hardware-aufbau.md`](hardware-aufbau.md).

@@ -39,9 +39,8 @@
  * Twiddle-Tabelle (ADR-1) trotzdem ~30x schneller als der Vorstand. */
 #define LM_FFT_HOP                  256
 
-/* Maximale Frames, die das Spektrogramm fassen muss. Deckelt die statischen
- * Scratch-Puffer. (LM_RING_SAMPLES - LM_FFT_SIZE)/LM_FFT_HOP + 1 */
-#define LM_SG_MAX_FRAMES            29      /* fuer 8192 Ring-Samples */
+/* LM_SG_MAX_FRAMES steht weiter unten — es leitet sich aus den
+ * Fenstergrenzen ab und braucht sie deshalb zuerst. */
 
 /* ======================================================================
  * Analysefenster (Puffer-Geometrie)
@@ -101,6 +100,45 @@
  * Luftwiderstand gibt -0,017 (60 m/s) bis -0,039 (90 m/s). */
 #define LM_BALL_SLOPE_MIN           (-0.12f)  /* TUNING */
 #define LM_BALL_SLOPE_MAX           (0.02f)   /* TUNING: leicht positiv erlaubt (Rauschen) */
+
+/* ======================================================================
+ * Spektrogramm-Größe (leitet sich aus den Fenstern ab)
+ *
+ * Vor dem Frame-Culling (ADR-54) war das der volle Ringpuffer: 29 Frames,
+ * 59 KiB Magnituden. Gerechnet werden aber nur die Frames, die VOLLSTÄNDIG in
+ * ein Messfenster fallen — sonst nichts. Der Deckel darf also so klein sein
+ * wie die beiden Fenster zusammen.
+ *
+ * Bewusst als Formel und nicht als Zahl: Die Fenstergrenzen sind
+ * TUNING-Werte. Eine hart gepflegte 11 würde beim ersten Nachziehen am
+ * Abschlagplatz zu klein — und dann wirft shot_analyze SHOT_REJ_SPECTROGRAM,
+ * statt zu messen.
+ * ====================================================================== */
+
+/* Fensterlänge in Samples. Bei 40 kHz sind das exakt 40 Samples pro ms, die
+ * Integer-Division geht also für jede ganze Millisekunde auf. */
+#define LM_WIN_SAMPLES(ms)      ((int)(ms) * LM_ADC_SAMPLE_RATE_HZ / 1000)
+
+/* Das Analysefenster in Samples — Größe des Snapshot-Puffers im dsp_task.
+ * Bewusst hier und als Integer: vorher rechnete dsp_task pre/post mit Floats
+ * nach und dimensionierte den Puffer separat mit LM_RING_SAMPLES (8192 statt
+ * 6400 nötig). Zwei Rechenwege für dieselbe Größe, plus 7 KiB verschenkt. */
+#define LM_WINDOW_PRE_SAMPLES   LM_WIN_SAMPLES(LM_WINDOW_PRE_MS)
+#define LM_WINDOW_POST_SAMPLES  LM_WIN_SAMPLES(LM_WINDOW_POST_MS)
+#define LM_WINDOW_SAMPLES       (LM_WINDOW_PRE_SAMPLES + LM_WINDOW_POST_SAMPLES)
+
+/* Obere Schranke für Frames, die vollständig in ein Fenster von `ms` passen:
+ * Frame-Starts liegen auf Vielfachen von HOP, brauchbar sind die im Intervall
+ * [w0, w1 - FFT]. Darin liegen höchstens floor(L/HOP) + 1 Vielfache. */
+#define LM_WIN_MAX_FRAMES(ms)                                                 \
+    (LM_WIN_SAMPLES(ms) >= LM_FFT_SIZE                                        \
+        ? ((LM_WIN_SAMPLES(ms) - LM_FFT_SIZE) / LM_FFT_HOP + 1) : 0)
+
+/* Beide Fenster plus 2 Frames Luft (Rasterphase und kleine Tuning-Änderungen).
+ * Bei den aktuellen Werten: 5 (Schläger) + 4 (Ball) + 2 = 11 statt 29. */
+#define LM_SG_MAX_FRAMES                                                      \
+    (LM_WIN_MAX_FRAMES(LM_CLUB_WIN_END_MS - LM_CLUB_WIN_START_MS) +           \
+     LM_WIN_MAX_FRAMES(LM_BALL_WIN_END_MS - LM_BALL_WIN_START_MS) + 2)
 
 /* ======================================================================
  * Filter & Peak-Kriterien

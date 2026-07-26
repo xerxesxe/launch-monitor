@@ -75,11 +75,40 @@ int main(void)
             1000.0f * (float)LM_RING_SAMPLES / (float)LM_ADC_SAMPLE_RATE_HZ;
         T_CHECK(ring_ms >= need_ms, "Ringpuffer deckt PRE+POST");
 
-        /* max_frames deckt den groessten moeglichen Ringinhalt. */
-        const int max_possible =
-            (LM_RING_SAMPLES - LM_FFT_SIZE) / LM_FFT_HOP + 1;
-        T_CHECK(LM_SG_MAX_FRAMES >= max_possible,
-                "LM_SG_MAX_FRAMES deckt den vollen Ringpuffer");
+        /* max_frames deckt die Frames, die in die MESSFENSTER passen.
+         *
+         * Bis zum Frame-Culling (ADR-54) war die Zusage "deckt den vollen
+         * Ringpuffer" — das waren 29 Frames und 59 KiB, obwohl nie mehr als
+         * die Fensterframes gelesen wurden. Jetzt ist der Deckel an den
+         * Fenstern bemessen, und shot_analyze scheitert hart, wenn die
+         * Vorauswahl ihn übersteigt (statt still das Ballfenster zu kappen).
+         *
+         * Die Schranke hier ist mit Floats nachgerechnet, damit sie NICHT
+         * dieselbe Integer-Formel wie shot_tuning.h benutzt: ein Test, der die
+         * Formel des Prüflings kopiert, prüft nur sich selbst. */
+        {
+            const float frame_ms_f =
+                1000.0f * (float)LM_FFT_SIZE / (float)LM_ADC_SAMPLE_RATE_HZ;
+            const float hop_ms_f =
+                1000.0f * (float)LM_FFT_HOP / (float)LM_ADC_SAMPLE_RATE_HZ;
+            const float club_ms =
+                (float)(LM_CLUB_WIN_END_MS - LM_CLUB_WIN_START_MS);
+            const float ball_ms =
+                (float)(LM_BALL_WIN_END_MS - LM_BALL_WIN_START_MS);
+            const int club_max = (int)((club_ms - frame_ms_f) / hop_ms_f) + 1;
+            const int ball_max = (int)((ball_ms - frame_ms_f) / hop_ms_f) + 1;
+            T_CHECK(LM_SG_MAX_FRAMES >= club_max + ball_max,
+                    "LM_SG_MAX_FRAMES deckt beide Messfenster");
+
+            /* Gegenprobe: Das Culling muss auch wirklich etwas sparen. Ohne
+             * diese Zeile könnte LM_SG_MAX_FRAMES unbemerkt auf den alten
+             * Ringpuffer-Wert zurückwachsen und der RAM-Gewinn verpuffen. */
+            const int full_ring =
+                (LM_RING_SAMPLES - LM_FFT_SIZE) / LM_FFT_HOP + 1;
+            T_CHECK(LM_SG_MAX_FRAMES * 2 < full_ring,
+                    "Fensterframes sind weniger als halb so viele wie der "
+                    "volle Ring (ADR-54)");
+        }
 
         /* Fenster duerfen sich nicht ueberlappen, sonst kann derselbe Frame
          * als Schlaeger UND als Ball zaehlen. */

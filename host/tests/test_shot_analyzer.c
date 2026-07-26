@@ -352,7 +352,48 @@ int main(void)
         synth_free(&s);
     }
 
-    /* --- 16. Verwerfungsgruende haben Klartext ------------------------ */
+    /* --- 16. Frame-Culling rechnet genau die Fensterframes (ADR-54) -----
+     *
+     * Die Vorauswahl vor sg_compute und die Annahmebedingung in
+     * collect_window MÜSSEN deckungsgleich sein. Weicht die Vorauswahl ab,
+     * fehlen Stützstellen in der Regression — und das Ergebnis bleibt
+     * plausibel, wird aber falsch. Deshalb wird hier die Gleichheit geprüft
+     * und nicht bloss "es ist schneller".
+     *
+     * Die Fenster überlappen nicht (test_config_bridge hält das fest), also
+     * ist jeder gerechnete Frame in GENAU einem Fenster:
+     *     fft_frames == club_frames + ball_frames                          */
+    {
+        synth_params_t p; synth_defaults(&p);
+        p.club_v_start = 42.0f; p.club_v_end = 42.0f;
+        p.ball_v = 60.0f; p.ball_decel = synth_ball_decel(60.0f);
+        p.seed = 3; p.seed_impact = 24;
+
+        synth_shot_t s;
+        T_CHECK(synth_generate(&p, &s) == 0, "Culling-Schuss erzeugt");
+        shot_result_t r;
+        T_CHECK(shot_analyze(s.samples, s.n, s.impact_index, &cfg, &shs, &r) == 0,
+                "Culling-Schuss ausgewertet");
+        T_CHECK(r.valid, "Culling-Schuss ist gueltig");
+
+        const int n_total = sg_frame_count(s.n, cfg.fft_size, cfg.fft_hop);
+        printf("  Culling: %d von %d Frames gerechnet (club %d + ball %d)\n",
+               r.fft_frames, n_total, r.club_frames, r.ball_frames);
+
+        T_CHECK(r.fft_frames == r.club_frames + r.ball_frames,
+                "gerechnete Frames == Fensterframes (kein Frame zu viel/zu wenig)");
+        T_CHECK(r.fft_frames > 0 && r.fft_frames < n_total,
+                "es wird wirklich gekuerzt");
+        /* Die Ersparnis festnageln: Fällt das Culling aus, stünde hier n_total
+         * (22) und der Test würde es merken, statt nur langsamer zu sein. */
+        T_CHECK(r.fft_frames * 2 <= n_total,
+                "mindestens die Haelfte der FFTs gespart");
+        T_CHECK(r.fft_frames <= LM_SG_MAX_FRAMES,
+                "gerechnete Frames passen in den Scratch-Deckel");
+        synth_free(&s);
+    }
+
+    /* --- 17. Verwerfungsgruende haben Klartext ------------------------ */
     T_CHECK(shot_reject_str(SHOT_OK)[0] != '\0', "reject_str OK");
     T_CHECK(shot_reject_str(SHOT_REJ_HARMONIC)[0] != '\0', "reject_str harmonic");
     T_CHECK(shot_reject_str((shot_reject_t)999)[0] != '\0', "reject_str unbekannt");

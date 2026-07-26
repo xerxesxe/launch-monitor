@@ -41,8 +41,18 @@ typedef struct {
      *    Ohne volatile zieht der Optimierer den Ladevorgang aus der Schleife
      *    (mit -flto reproduzierbar) und die Schleife hängt für immer.
      *  - ausreichend, weil ein ausgerichteter 32-bit-Zugriff auf ESP32 atomar
-     *    ist und beide Tasks auf demselben Kern laufen (auf dem C6 gibt es nur
-     *    einen). Es kann also kein halb sichtbarer Wert entstehen. */
+     *    ist und Schreiber und Leser auf DEMSELBEN KERN laufen. Es kann also
+     *    kein halb sichtbarer Wert entstehen.
+     *
+     * ⚠ Die zweite Hälfte ist eine BEDINGUNG, keine Chip-Eigenschaft
+     * (ADR-53). Sie hielt bisher trivial, weil der zwischenzeitlich erwogene
+     * C6 nur einen Anwendungskern hat. Auf dem S3 hält sie nur, solange
+     * sampler_task und dsp_task in app_main.c auf denselben Kern gepinnt sind
+     * (beide LM_CORE_DSP). Wer sie trennt, braucht zusätzlich Release-/
+     * Acquire-Barrieren: der Xtensa LX7 ordnet Stores über Kerne hinweg nicht,
+     * `total` könnte also vor den Daten sichtbar werden, auf die es zeigt.
+     * Der Leser würde dann ungeschriebene Samples als gültig ansehen — und
+     * ausgerechnet dieser Fehlermodus meldet Erfolg statt zu scheitern. */
     volatile size_t total;
 } lm_ring_t;
 

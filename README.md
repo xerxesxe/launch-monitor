@@ -178,7 +178,7 @@ python3 host/tools/plot_spectrogram.py shot.csv --profile
 Der `--profile`-Modus ist das Werkzeug zur Kalibrierung am realen Aufbau — er
 zeigt den Schläger-Chirp und den Ball-Ton samt SNR pro Frame.
 
-## Firmware-Build (ESP-IDF v5.x, S3 Mini)
+## Firmware-Build (ESP-IDF ≥ v5.2, Waveshare ESP32-S3-Zero)
 
 > Skelett — Bring-up in Schritt 4.
 
@@ -200,9 +200,10 @@ per `mock` auf der Konsole; `help` zeigt alle Kommandos.
 - [x] 1. Repo-Gerüst + CMake für Host-Build
 - [x] 2. `synth_shot.py` + Unit-Tests (TDD-Baseline)
 - [x] 3. `shotdsp` implementieren
-- [x] 3b. Code-Review + Überarbeitung (30 ADRs, siehe `docs/entscheidungen.md`)
+- [x] 3b. Code-Review + Überarbeitung (siehe `docs/entscheidungen.md`)
 - [x] **4. ESP-IDF: Tasks, `MOCK_ADC`, Serial-JSON-Ausgabe** (host-verifiziert;
       IDF-Anbindung geschrieben, aber unkompiliert)
+- [x] 4b/4c. Zweiter Review, Board-Festlegung, Frame-Culling (54 ADRs)
 - [ ] **5. Hardware-Bring-up: `adc_continuous` + I2S-Trigger am echten Aufbau**
 - [ ] 6. MQTT + HA-Discovery
 - [ ] 7. BLE-Skelett (GATT, Notify)
@@ -230,8 +231,11 @@ Hardware-Belange (Pins, ADC-Dämpfung, Trigger, Tasks) stehen in
 | `LM_CONF_SNR_LO/HI_DB` | 18 / 45 | Confidence-Skala; enthält den FFT-Prozessgewinn von +26,5 dB |
 | `LM_GAIN_DB` | 50 | MAX9814-Gain. **Lieber zu niedrig**: Übersteuerung erzeugt Harmonische |
 
-Pinbelegung: ADC-Radar **GPIO1** (ADC1 — ADC2 ist auf dem S3 laut Errata
-ADC-183 für DMA defekt), I2S WS/SCK/SD **GPIO5/6/7**, I2S L/R → GND.
+Pinbelegung für den **Waveshare ESP32-S3-Zero**: ADC-Radar **GPIO1**
+(`ADC1_CH0` — ADC2 ist auf dem S3 laut Errata ADC-183 für DMA defekt),
+I2S WS/SCK/SD **GPIO11/12/13**, I2S L/R → GND. Die I2S-Pins liegen bewusst auf
+den ADC2-Kanälen und auf der gegenüberliegenden Pinreihe (ADR-51/52).
 
-⚠️ **Board-Variante prüfen:** Auf dem S3 Mini **Pro** ist GPIO7 das VDD-Gate der
-WS2812 — dort müssen die I2S-Pins wandern.
+⚠️ **Board-Variante prüfen:** Waveshare verkauft unter „ESP32-S3 Mini" auch den
+**ESP32-S3-Tiny** ohne USB-Anschluss und mit anderer Belegung. Schritt 0 in
+[`docs/hardware-aufbau.md`](docs/hardware-aufbau.md).

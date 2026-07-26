@@ -96,7 +96,12 @@ void app_main(void)
     /* Konsole nicht-blockierend, damit output_task nicht an getchar() hängt. */
     setvbuf(stdin, NULL, _IONBF, 0);
 
-    /* Messtasks auf Core 1, Ausgabe/Netzwerk auf Core 0 (ADR-42). */
+    /* Messtasks auf Core 1, Ausgabe/Netzwerk auf Core 0 (ADR-42).
+     *
+     * sampler_task und dsp_task MÜSSEN auf demselben Kern bleiben — die
+     * Barrierefreiheit des Ringpuffers hängt daran (ADR-43/53, ausführlich in
+     * lm_ring.h). Wer sie trennt, muss dort zuerst Release-/Acquire-Barrieren
+     * einbauen. */
     xTaskCreatePinnedToCore(sampler_task, "sampler", 4096, NULL,
                             LM_PRIO_SAMPLER, NULL, LM_CORE_DSP);
     xTaskCreatePinnedToCore(trigger_task, "trigger", 4096, NULL,

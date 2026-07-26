@@ -1,13 +1,13 @@
 # Projektstand & Übergabe
 
-**Stand: 26.07.2026.** Dieses Dokument ist der Einstiegspunkt für eine neue
-Session ohne Vorwissen. Es sagt: wo wir stehen, was als Nächstes zu tun ist,
-und welche Entscheidungen schon gefallen sind.
+**Stand: 26.07.2026, abends.** Dieses Dokument ist der Einstiegspunkt für eine
+neue Session ohne Vorwissen. Es sagt: wo wir stehen, was als Nächstes zu tun
+ist, und welche Entscheidungen schon gefallen sind.
 
 Reihenfolge zum Einlesen:
 1. **dieses Dokument** — Stand und offene Aufgaben
-2. [`entscheidungen.md`](entscheidungen.md) — 50 ADRs mit Messungen, das „Warum"
-3. [`hardware-aufbau.md`](hardware-aufbau.md) — Aufbau am Gerät
+2. [`hardware-aufbau.md`](hardware-aufbau.md) — der Aufbau am Gerät, **ist jetzt dran**
+3. [`entscheidungen.md`](entscheidungen.md) — 54 ADRs mit Messungen, das „Warum"
 4. [`bedienung.md`](bedienung.md) — Flashen, Konsole, Ausgabeformat
 5. [`uebergabe.md`](uebergabe.md) — die *ursprüngliche* Beschreibung, historisch
 
@@ -20,10 +20,11 @@ Reihenfolge zum Einlesen:
 | 1. Repo-Gerüst + Host-CMake | ✅ |
 | 2. Signalgenerator + TDD-Baseline | ✅ |
 | 3. `shotdsp` implementieren | ✅ |
-| 3b. Code-Review + Überarbeitung | ✅ 50 ADRs |
+| 3b. Code-Review + Überarbeitung | ✅ ADR-1…42 |
 | 4. ESP-IDF: Tasks, `MOCK_ADC`, Serial-JSON | ✅ host-verifiziert, IDF-Anbindung ungetestet |
-| 4b. Zweiter Review + Fixes | ✅ ein Blocker gefunden und behoben |
-| **5. Hardware-Bring-up** | ⏭️ **als Nächstes** |
+| 4b. Zweiter Review + Fixes | ✅ ADR-43…50, ein Blocker |
+| 4c. Board festlegen + Frame-Culling | ✅ ADR-51…54 |
+| **5. Hardware-Bring-up** | ⏭️ **als Nächstes, Anleitung liegt bereit** |
 | 6. MQTT + HA-Discovery | offen |
 | 7. BLE-Skelett | offen |
 | 8. Doku: Tuning-Guide, Spektrogramm-Dump | offen |
@@ -37,107 +38,122 @@ ctest --test-dir build/host --output-on-failure
 bash host/tools/syntax_check_firmware.sh      # IDF-Dateien ohne IDF
 ```
 
+> **Falls `cmake` fehlt:** `pip install --user cmake` (kein root nötig). Auf
+> dieser Maschine war CMake nicht systemweit installiert. Und wenn ein Build
+> abbricht: `ctest` läuft danach mit den **alten** Binaries weiter und meldet
+> fröhlich „100 % passed". Immer erst den Build-Ausgang prüfen.
+
 ---
 
-## ⚠️ Hardware-Lage: Zielchip hat sich zweimal geändert
+## Hardware: Board ist festgelegt
 
-**Ursprünglich geplant:** ESP32-S3 Mini (Wemos/LOLIN).
-**Zwischenzeitlich vorhanden:** Seeed XIAO ESP32C6 — als untauglich verworfen.
-**Jetzt bestellt:** **Waveshare ESP32-S3 Mini, 2 Stück, 19,99 €**, Lieferung
-27.07.2026. Chip **ESP32-S3FH4R2** (4 MB Flash + 2 MB PSRAM), castellated,
-keramische Antenne, BT5 LE, 240 MHz Dual-Core.
+**Waveshare ESP32-S3-Zero** (ESP32-S3FH4R2, 4 MB Flash + 2 MB PSRAM,
+23,5 × 18 mm, USB-C onboard, 240 MHz Dual-Core). 2 Stück, 19,99 €, Lieferung
+27.07.2026.
 
-**Warum der C6 verworfen wurde** (Recherche belegt, siehe ADR-49/50):
+Der Pinplan steht und ist **aus dem offiziellen Schaltplan** belegt, nicht aus
+einem Pinout-Bild abgelesen (ADR-51 — die Quellen widersprechen sich, siehe
+dort):
 
-| Problem | Wirkung |
-|---|---|
-| Keine Hardware-FPU (RV32IMAC) | 13–32 ms pro FFT statt ~0,4 ms → 0,3–0,7 s pro Schuss |
-| Nur ein Anwendungskern | `xTaskCreatePinnedToCore` ignoriert `xCoreID` **stillschweigend** |
-| GPIO5/6/7 nicht auf dem Header | Pinplan nicht umsetzbar |
-| Errata ADC-1477 (v0.0/v0.1) | Untere **4 ADC-Bits fehlen**, „no workaround" |
-| `esp-dsp` | Assembler nur für Xtensa und P4 → auf C6 kein Vorteil |
+| Signal | GPIO | Position auf der 18-poligen Leiste |
+|---|---|---|
+| MAX9814 OUT → ADC | GPIO1 (`ADC1_CH0`) | links 4, neben 3V3/GND |
+| I2S WS | GPIO11 | rechts 5 |
+| I2S SCK | GPIO12 | rechts 4 |
+| I2S SD | GPIO13 | rechts 3 |
 
-Auf dem S3 verschwinden alle fünf Punkte. Ein Raspi Zero 2 wurde ebenfalls
-erwogen und verworfen: **kein ADC vorhanden** (harter Blocker), plus Linux-Boot
-und Stromverbrauch. Bleibt als *späte* Option interessant wegen der
-Kameraschnittstelle für Phase 3 — `shotdsp` und `lmcore` sind
-plattformunabhängig und würden dort ohne Portierung laufen.
+⚠️ **Beim Auspacken zuerst prüfen: Ist USB-C auf der Platine?** Waveshare
+verkauft unter „ESP32-S3 Mini" auch den **ESP32-S3-Tiny**, der keinen
+USB-Anschluss hat. Dann gilt der Pinplan nicht. Schritt 0 in
+[`hardware-aufbau.md`](hardware-aufbau.md).
 
 ### Teile-Status
 
 | Teil | Status |
 |---|---|
-| Waveshare ESP32-S3 Mini (2×) | 🛒 bestellt, kommt 27.07. |
-| INMP441 (I2S-Mikrofon, rundes Modul) | ✅ vorhanden |
-| **CDM324** Doppler-Radar | ❌ **fehlt noch**, 6–12 € |
-| **MAX9814** Verstärkermodul | ❌ **fehlt noch**, 5–9 € |
-| 100 nF / 10 Ω / 470 µF | vermutlich im Sortiment |
-| Stiftleisten 2,54 mm | für das castellated Board nötig |
-| Lötkolben, Steckbrett, Multimeter | vorhanden (frühere ESP32-Projekte) |
+| Waveshare ESP32-S3-Zero (2×) | 🛒 kommt 27.07. |
+| INMP441 (I2S-Mikrofon) | ✅ vorhanden |
+| **CDM324** Doppler-Radar | ❌ **fehlt**, 6–12 € |
+| **MAX9814** Verstärkermodul | ❌ **fehlt**, 5–9 € |
+| 100 nF / 4,7 Ω / 470 µF | vermutlich im Sortiment |
+| Stiftleisten 2 × 9, 2,54 mm | nur falls die „-M"-Variante ohne Leisten kam |
+| Lötkolben, Steckbrett, Multimeter | vorhanden |
 
-**Ohne Radar sind Block A und B des Aufbaus schon machbar** (Software im
-Mock-Betrieb + Mikrofon-Trigger) — also zwei von vier Blöcken.
+**Block A und B des Aufbaus brauchen kein Radar** — Software im Mock-Betrieb
+und der Mikrofon-Trigger sind also sofort machbar, sobald das Board da ist. Das
+validiert die komplette Kette bis auf den Radarpfad.
 
 ---
 
-## 🔜 Nächste Aufgaben, in dieser Reihenfolge
+## 🔜 Nächste Aufgabe: Bring-up am Gerät
 
-### 1. C6-Änderungen zurücknehmen
+Die drei Vorarbeiten sind **erledigt**: C6-Änderungen zurückgenommen,
+Waveshare-Pinbelegung recherchiert und eingesetzt, Frame-Culling implementiert.
 
-Commit `e9e6f43` hat auf den C6 umgestellt. Betroffen:
+Reihenfolge steht in [`hardware-aufbau.md`](hardware-aufbau.md):
+Schritt 0 (Board identifizieren) → Block A (Mock-Betrieb, validiert die Software
+ohne jedes Bauteil) → Block B (Mikrofon, Klatsch-Test) → Block C (5-V-Filter,
+Spannung messen) → Block D (Radar, Handbewegungstest).
 
-- `firmware/main/config.h` — Pinplan (ADC GPIO2, I2S GPIO21/22/23) und
-  `LM_CORE_DSP` von 1 auf 0
-- `firmware/sdkconfig.defaults` — C6-Warnhinweis im Kopf
+**Beim ersten Boot zwei Zahlen mitnehmen:**
 
-Zurück auf S3-Werte, **aber**: Der C6-Abschnitt in `hardware-aufbau.md` und die
-ADRs 49/50 bleiben als dokumentierte Entscheidung stehen (warum der C6
-verworfen wurde) — nur der Code geht zurück.
+1. Der Boot-Banner gibt `free`, `min_free` und `largest_internal` aus — damit
+   wird die RAM-Rechnung (81,3 KiB statisch für die Messpuffer, ADR-54)
+   verifiziert statt geschätzt.
+2. Das Debug-Log zeigt die Dauer von `shot_analyze()`. Erwartung nach dem
+   Culling: **~2–3 ms** (8 statt 22 FFTs). Das ist gerechnet, nicht gemessen.
 
-### 2. Waveshare-Pinbelegung recherchieren und einsetzen
+---
 
-Das ist ein **Waveshare**-Board, kein Wemos/LOLIN — die Belegung weicht ab. Zu
-klären (Waveshare-Wiki):
+## Was seit dem letzten Stand passiert ist
 
-- Welche Pins sind herausgeführt? Mindestens **einer aus GPIO1–10** ist Pflicht
-  (das sind die ADC1-Kanäle; **ADC2 ist auf dem S3 im DMA-Modus laut Errata
-  ADC-183 defekt**).
-- Drei weitere freie GPIOs für I2S (WS, SCK, SD).
-- Sind onboard Pins belegt (LED, Taster)?
+**Board und Pinplan** (ADR-51/52). Der ursprüngliche Plan legte I2S auf
+GPIO5/6/7 — das sind `ADC1_CH4/5/6`. Da ADC2 auf dem S3 im DMA-Modus laut
+Errata ADC-183 unbrauchbar ist, hätte das drei von zehn nutzbaren Analogkanälen
+für Digitalsignale verbraucht. Jetzt liegt I2S auf GPIO11/12/13 (den
+ADC2-Pins, für uns ohnehin wertlos) und zusätzlich auf der **gegenüberliegenden
+Reihe**, 15,24 mm vom Analogeingang — SCK taktet mit ~1 MHz, und räumlicher
+Abstand ist die einzige Übersprechdämpfung, die man nachträglich nicht mehr
+bekommt.
 
-Dann vier Zeilen in `config.h` und die Tabellen in `hardware-aufbau.md`
-anpassen. Der Rest des Guides (Blockaufbau, MAX9814-Umbau, Messpunkte,
-Geometrie) bleibt gültig.
+**Frame-Culling** (ADR-54). `sg_compute()` rechnete alle 22 Frames des
+Analysefensters, verwendet werden aber nur die 8, die vollständig in ein
+Messfenster fallen. Jetzt wird vorausgewählt. Gemessen:
 
-### 3. Überflüssige FFTs eliminieren — lohnt doppelt
+| | vorher | jetzt |
+|---|---|---|
+| Gerechnete FFTs pro Schuss | 22 | **8** (5 Schläger + 3 Ball) |
+| Statischer RAM der Messpuffer | 124,7 KiB | **81,3 KiB** |
 
-`sg_compute()` rechnet **alle** Frames im Puffer (22 bei 160 ms), der Analyzer
-benutzt aber nur die ~8, die vollständig in den Messfenstern liegen.
-**64 % der FFTs sind für die Tonne.**
+43,4 KiB gespart (35 %). Zwei Fußangeln sind dabei bewusst verbaut: Die
+Fensterbedingung existiert nur **einmal** (`frame_in_window()`, von Vorauswahl
+und `collect_window()` benutzt), und ein Abschneiden der Auswahl ist ein harter
+Fehler statt einer stillen Kürzung — sonst verliert man das Ballfenster und ein
+guter Schuss käme als `no_ball_peak` heraus. Der Test hält
+`fft_frames == club_frames + ball_frames` fest.
 
-Zwei Gewinne gleichzeitig:
-- Rechenzeit ~2,7× (auf dem S3 unkritisch, aber sauber)
-- **RAM: `mag` von 59 KiB auf ~16 KiB** — `LM_SG_MAX_FRAMES = 29` ist für den
-  vollen Ringpuffer dimensioniert, gebraucht werden ~8
+**Nebenbefunde, mit erledigt:**
 
-Dazu: `s_snapshot` ist mit `LM_RING_SAMPLES` (8192) dimensioniert, genutzt
-werden `pre+post` = 6400 → **7 KiB geschenkt**.
-
-Statischer RAM danach ~96 KiB statt ~146 KiB, bei ~380 KiB frei und
-118–177 KiB für WLAN+MQTT+BLE. Das ist der Unterschied zwischen „knapp" und
-„komfortabel".
-
-### 4. Dann erst: Bring-up am Gerät
-
-Reihenfolge steht in [`hardware-aufbau.md`](hardware-aufbau.md). Kurz:
-Block A (Mock-Betrieb, validiert die Software ohne jedes Bauteil) → Block B
-(Mikrofon, Klatsch-Test) → Block C (5-V-Filter, Spannung messen) → Block D
-(Radar, Handbewegungstest).
-
-**Beim ersten Boot Laufzeit messen.** Der Boot-Banner in `app_main.c` gibt
-`free`, `min_free` und `largest_internal` aus — damit wird die RAM-Rechnung
-verifiziert statt geschätzt. Und `esp_timer` um `shot_analyze()` liefert die
-echte Auswertungsdauer.
+- **ADR-43…50 waren nie dokumentiert.** Acht ADR-Nummern wurden im Code
+  referenziert, aber nur dort begründet — die Verweise zeigten ins Leere.
+  Nachgetragen. Der Abgleich „referenzierte gegen dokumentierte ADR-Nummern"
+  lohnt sich als wiederkehrende Prüfung.
+- **Die Ringpuffer-Zusage hing an einer Chip-Eigenschaft** (ADR-53). ADR-43
+  begründet, warum `volatile` ohne Speicherbarrieren reicht — unter anderem
+  damit, dass „der C6 nur einen Kern hat". Mit der Rückkehr zum S3
+  (`LM_CORE_DSP = 1`) wurde daraus stillschweigend eine Annahme über das
+  Task-Layout. Sie hält, weil Sampler und DSP auf denselben Kern gepinnt sind —
+  aber nur deshalb. Jetzt an drei Stellen als Bedingung markiert.
+- **Doppelt gepflegte Trigger-Konstanten.** `LM_TRIGGER_THRESHOLD_DB` und
+  `LM_TRIGGER_DEBOUNCE_MS` standen in `config.h` *und* in `shot_tuning.h`. Die
+  Werte waren gleich, deshalb fiel es nicht auf — genau der Fehlermodus, gegen
+  den ADR-8 geschrieben wurde. Aus `config.h` entfernt.
+- **`LM_SG_MAX_FRAMES` ist jetzt eine Formel** aus den Fenstergrenzen statt
+  einer gepflegten 29. Die Grenzen sind TUNING-Werte; eine feste Zahl wäre beim
+  ersten Nachziehen am Abschlagplatz zu klein geworden.
+- **`docs/steckbrett-aufbau.md`** nannte noch den alten Pinplan und ist jetzt
+  ein Verweis auf `hardware-aufbau.md`. Ein Dokument mit falschen Pins ist
+  schlechter als keines.
 
 ---
 
@@ -165,6 +181,7 @@ Kconfig-Namen außer dem einen unten.
 | `xTaskCreatePinnedToCore` | Rückgabewert ungeprüft — bei Heap-Mangel läuft die Firmware „gebootet" weiter, aber ohne DSP-Task. |
 | USB-Serial/JTAG ohne PC | Verwirft Ausgabe nach einmalig ~50 ms. JSON-Zeilen gehen im Betrieb ohne PC **still verloren** — Argument für MQTT/BLE. |
 | Mock-Sampler | `(256*1000)/40000` ist Integer-Division → 6 statt 6,4 ms, läuft 6,7 % zu schnell. Nur `LM_MOCK_ADC=1`. |
+| `sdkconfig.defaults` | Nach dem ersten Build ins **erzeugte** `sdkconfig` schauen, nicht in die `.defaults`. Eine wirkungslose Zeile sieht aus wie eine wirksame (ADR-47). |
 
 ---
 
@@ -182,6 +199,9 @@ Bausteinen verifiziert, obwohl noch keine Hardware lief.
   Mock-Signalquelle. Ebenfalls plattformunabhängig.
 - `firmware/main/` — ADC/I2S/FreeRTOS-Glue. IDF-abhängig, nur syntaxgeprüft.
 
+Nebeneffekt, der sich schon zweimal ausgezahlt hat: Der Zielchip hat zweimal
+gewechselt, ohne dass eine Zeile Algorithmus angefasst werden musste.
+
 ---
 
 ## Die wichtigsten inhaltlichen Entscheidungen
@@ -192,9 +212,9 @@ Wesentliche:
 **Die Spec war an mehreren Stellen physikalisch falsch.** Sie forderte für den
 Schläger „höchsten Peak … Median der letzten 3 Spektren" — zwei widersprüchliche
 Schätzer, und beide unterschätzen, weil der Schlägerkopf bis zum Impact
-*beschleunigt*. Umgekehrt *verzögert* der Ball im Messfenster. Gesucht sind
-aber die Werte **am Impact**. Deshalb: Regression über die Frames,
-extrapoliert auf t=0 (Schläger quadratisch, Ball linear).
+*beschleunigt*. Umgekehrt *verzögert* der Ball im Messfenster. Gesucht sind aber
+die Werte **am Impact**. Deshalb: Regression über die Frames, extrapoliert auf
+t=0 (Schläger quadratisch, Ball linear).
 
 | Größe | Spec-Variante | jetzt |
 |---|---|---|
@@ -219,23 +239,27 @@ echte Schläge gegen einen Range-Monitor.
 
 1. **Zirkularität** — siehe oben. Echte Messung gegen Referenz nötig.
 2. **Trigger-Jitter** — alle Fenster sind relativ zum *exakten* Impact-Index
-   gerechnet. Das Mikrofon liefert ihn mit Latenz und Jitter (`TRIGGER_LATENCY_MS`
-   = 4 ms angenommen). Das Schlägerfenster endet bei −3 ms, hat also wenig Rand.
-   Symptom bei zu viel Jitter: `club_frames` schwankt stark von Schlag zu Schlag.
+   gerechnet. Das Mikrofon liefert ihn mit Latenz und Jitter
+   (`TRIGGER_LATENCY_MS` = 4 ms angenommen). Das Schlägerfenster endet bei
+   −3 ms, hat also wenig Rand. Symptom bei zu viel Jitter: `club_frames`
+   schwankt stark von Schlag zu Schlag — und weil das Culling jetzt genau diese
+   Frames rechnet, sieht man es direkt an `fft_frames`.
 3. **Das reale Chirp-Profil** — `club_curv` ist eine plausible Annahme, kein
    gemessenes Profil. `plot_spectrogram.py --profile` liefert genau diese Kurve
    aus echten Aufnahmen.
 4. **`LM_PEAK_ABS_MIN_MAG`** ist gegen Float-Residuen dimensioniert, nicht gegen
    den realen ADC-Rauschteppich. Am Aufbau nachziehen.
-5. **Laufzeit auf dem S3** ist gerechnet (~2–3 ms nach dem Frame-Culling), nicht
-   gemessen.
+5. **Laufzeit auf dem S3** ist gerechnet (~2–3 ms), nicht gemessen.
 6. **`dump` (Spektrogramm-CSV)** fehlt noch — der Analyzer behält das
    Spektrogramm nicht über den Aufruf hinaus. Schritt 8.
+7. **Spannung am Radar messen.** Der RC-Filter kostet Spannung: 10 Ω bei 40 mA
+   sind 0,4 V, und das CDM324 will ≥ 4,75 V. Deshalb 4,7 Ω im Guide — aber
+   nachmessen.
 
 ---
 
 ## Kein Git-Remote
 
-Das Repo ist **rein lokal** (`git remote -v` ist leer), Branch `master`,
-7 Commits. Falls ein GitHub-Remote gewünscht ist: `xerxesxe/launch-monitor`
-wäre konsistent zu den anderen Projekten.
+Das Repo ist **rein lokal** (`git remote -v` ist leer), Branch `master`.
+Falls ein GitHub-Remote gewünscht ist: `xerxesxe/launch-monitor` wäre konsistent
+zu den anderen Projekten.

@@ -33,7 +33,13 @@ static const char *TAG = "dsp";
 SG_SCRATCH_DEFINE(s_sg, LM_FFT_SIZE, LM_SG_MAX_FRAMES);
 SHOT_SCRATCH_DEFINE(s_shot, &s_sg, LM_FFT_SIZE, LM_SG_MAX_FRAMES);
 
-static float s_snapshot[LM_RING_SAMPLES];
+/* Genau das Analysefenster, nicht der ganze Ring (ADR-54): 6400 statt 8192
+ * Floats. Der Ring ist absichtlich größer als das Fenster — das ist die
+ * Kopier-Reserve aus ADR-41 und kein Grund, den Snapshot mitzuvergrößern. */
+static float s_snapshot[LM_WINDOW_SAMPLES];
+_Static_assert(LM_WINDOW_SAMPLES <= LM_RING_SAMPLES,
+               "Analysefenster passt nicht in den Ringpuffer (ADR-41)");
+
 static shot_config_t s_cfg;
 
 void dsp_task(void *arg)
@@ -47,10 +53,10 @@ void dsp_task(void *arg)
     }
     shot_config_defaults(&s_cfg);
 
-    const size_t pre  = (size_t)(LM_WINDOW_PRE_MS  / 1000.0f
-                                 * (float)LM_ADC_SAMPLE_RATE_HZ);
-    const size_t post = (size_t)(LM_WINDOW_POST_MS / 1000.0f
-                                 * (float)LM_ADC_SAMPLE_RATE_HZ);
+    /* Aus denselben Makros wie die Puffergröße — nicht per Float nachgerechnet,
+     * sonst können Puffer und Fenster auseinanderlaufen. */
+    const size_t pre  = (size_t)LM_WINDOW_PRE_SAMPLES;
+    const size_t post = (size_t)LM_WINDOW_POST_SAMPLES;
 
     ESP_LOGI(TAG, "bereit: Fenster %u+%u Samples (%d+%d ms)",
              (unsigned)pre, (unsigned)post, LM_WINDOW_PRE_MS, LM_WINDOW_POST_MS);
@@ -75,7 +81,7 @@ void dsp_task(void *arg)
         size_t idx = 0;
         if (lm_ring_snapshot(&g_app.ring, evt.impact_pos, pre, post,
                              (float)(1 << LM_ADC_BITS),
-                             s_snapshot, LM_RING_SAMPLES, &idx) != 0) {
+                             s_snapshot, LM_WINDOW_SAMPLES, &idx) != 0) {
             ++g_app.stats.snapshot_missed;
             ESP_LOGW(TAG, "Fenster verpasst (Impact %u, Ring %u) — "
                           "Auswertung zu langsam?",

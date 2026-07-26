@@ -32,7 +32,8 @@ int main(void)
     for (size_t i = 0; i < n; ++i)
         sig[i] = (float)sin(TPI * f_tone * (double)i / fs);
 
-    sg_params_t p = { FFT, 512, 40000.0f };
+    /* frames = NULL, n_frames_sel = 0 -> alle Frames rechnen (ADR-54). */
+    sg_params_t p = { FFT, 512, 40000.0f, NULL, 0 };
     sg_spectrogram_t sg;
 
     /* --- sg_compute ohne sg_init muss scheitern (ADR-14) --- */
@@ -110,6 +111,89 @@ int main(void)
                     "mehr Frames als max_frames -> Fehler statt Ueberlauf");
             free(b);
         }
+    }
+
+    /* --- Frame-Auswahl / Culling (ADR-54) -------------------------------
+     *
+     * DIE Kernzusage: Eine Auswahl liefert für die gewählten Frames GENAU
+     * dasselbe wie die Vollberechnung — Magnituden bitgenau, Zeitachse am
+     * globalen Index. Wäre das nicht so, verschöbe das Culling die Regression
+     * im Analyzer, und zwar unsichtbar: die Zahlen blieben plausibel. */
+    {
+        static const int sel[3] = { 1, 3, 5 };
+        static float ref[3 * (FFT / 2 + 1)];
+
+        /* Referenz: alles rechnen, die drei Zeilen wegkopieren (der Scratch
+         * wird beim zweiten Aufruf überschrieben). */
+        T_CHECK(sg_compute(sig, n, &p, &scr, &sg) == 0, "Vollberechnung erneut");
+        float ref_start[3], ref_center[3];
+        for (int i = 0; i < 3; ++i) {
+            for (int b = 0; b < sg.n_bins; ++b)
+                ref[i * sg.n_bins + b] = sg_mag_at(&sg, sel[i], b);
+            ref_start[i]  = sg_frame_start_ms(&sg, sel[i]);
+            ref_center[i] = sg_frame_time_ms(&sg, sel[i]);
+        }
+        T_CHECK(sg.frame_idx == NULL, "ohne Auswahl ist frame_idx NULL");
+
+        sg_params_t q = p;
+        q.frames = sel;
+        q.n_frames_sel = 3;
+        sg_spectrogram_t sc;
+        T_CHECK(sg_compute(sig, n, &q, &scr, &sc) == 0, "Auswahl berechnet");
+        T_CHECK(sc.n_frames == 3, "nur die ausgewählten Frames sind gerechnet");
+        T_CHECK(sc.frame_idx == sel, "frame_idx zeigt auf die Auswahl");
+
+        int bitgleich = 1;
+        for (int i = 0; i < 3 && bitgleich; ++i)
+            for (int b = 0; b < sc.n_bins; ++b)
+                if (sg_mag_at(&sc, i, b) != ref[i * sc.n_bins + b]) {
+                    bitgleich = 0;
+                    break;
+                }
+        T_CHECK(bitgleich, "Magnituden bitgenau gleich wie ohne Culling");
+
+        for (int i = 0; i < 3; ++i) {
+            T_NEAR(sg_frame_start_ms(&sc, i), ref_start[i], 0.0,
+                   "Framebeginn folgt dem GLOBALEN Index, nicht der Zeile");
+            T_NEAR(sg_frame_time_ms(&sc, i), ref_center[i], 0.0,
+                   "Framemitte folgt dem globalen Index");
+        }
+        /* Gegenprobe, dass der Test überhaupt etwas prüft: Zeile 0 der Auswahl
+         * ist Frame 1, ihre Zeit darf also NICHT 0 ms sein. */
+        T_CHECK(sg_frame_start_ms(&sc, 0) > 1.0f,
+                "Zeile 0 der Auswahl ist nicht Frame 0 (Test ist scharf)");
+
+        /* Die _at-Helfer müssen dasselbe liefern — sie sind die Grundlage der
+         * Vorauswahl im Analyzer. Zwei Formeln, die auseinanderlaufen, wären
+         * genau der Fehler, den ADR-17 verhindern soll. */
+        T_NEAR(sg_frame_start_ms_at(5, 512, 40000.0f),
+               sg_frame_start_ms(&sg, 5), 0.0, "_at == Methode (Beginn)");
+        T_NEAR(sg_frame_time_ms_at(5, 512, FFT, 40000.0f),
+               sg_frame_time_ms(&sg, 5), 0.0, "_at == Methode (Mitte)");
+
+        /* Fehlerpfade der Auswahl. */
+        static const int nicht_aufsteigend[3] = { 3, 1, 5 };
+        static const int doppelt[3]           = { 1, 1, 5 };
+        static const int zu_gross[2]          = { 0, 99 };
+        static const int negativ[2]           = { -1, 2 };
+        { sg_params_t r2 = q; r2.frames = nicht_aufsteigend;
+          T_CHECK(sg_compute(sig, n, &r2, &scr, &sc) != 0,
+                  "unsortierte Auswahl -> Fehler (Zeitachse liefe rueckwaerts)"); }
+        { sg_params_t r2 = q; r2.frames = doppelt;
+          T_CHECK(sg_compute(sig, n, &r2, &scr, &sc) != 0,
+                  "doppelter Frame -> Fehler"); }
+        { sg_params_t r2 = q; r2.frames = zu_gross; r2.n_frames_sel = 2;
+          T_CHECK(sg_compute(sig, n, &r2, &scr, &sc) != 0,
+                  "Frame jenseits des Puffers -> Fehler"); }
+        { sg_params_t r2 = q; r2.frames = negativ; r2.n_frames_sel = 2;
+          T_CHECK(sg_compute(sig, n, &r2, &scr, &sc) != 0,
+                  "negativer Frame -> Fehler"); }
+        { sg_params_t r2 = q; r2.n_frames_sel = 0;
+          T_CHECK(sg_compute(sig, n, &r2, &scr, &sc) != 0,
+                  "gesetzte aber leere Auswahl -> Fehler, NICHT stumm alles"); }
+        { sg_params_t r2 = q; r2.n_frames_sel = FRAMES + 1;
+          T_CHECK(sg_compute(sig, n, &r2, &scr, &sc) != 0,
+                  "Auswahl grösser als max_frames -> Fehler"); }
     }
 
     /* --- sg_init-Validierung --- */

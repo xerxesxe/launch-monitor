@@ -63,16 +63,36 @@ typedef struct {
     int   fft_size;        /* explizit, NICHT aus n_bins abgeleitet */
     int   hop;
     float sample_rate_hz;
+
+    /* Frame-Vorauswahl (ADR-54). frames == NULL = alle Frames rechnen.
+     * frames != NULL mit n_frames_sel <= 0 ist ein FEHLER (-1), damit eine
+     * leer gelaufene Auswahl nicht stumm zur Vollberechnung wird.
+     *
+     * Sonst: STRENG AUFSTEIGENDE globale Frame-Indizes; nur diese werden
+     * transformiert. Der Analyzer nutzt das, weil er von 22 Frames im
+     * 160-ms-Fenster nur die ~8 verwendet, die vollständig in einem
+     * Messfenster liegen — die anderen 14 FFTs wären reine Heizung.
+     *
+     * LEBENSDAUER: sg_spectrogram_t.frame_idx zeigt auf dieses Array. Es muss
+     * mindestens so lange leben wie das Spektrogramm, sonst rechnet die
+     * Zeitabbildung auf Speicherresten. */
+    const int *frames;
+    int   n_frames_sel;
 } sg_params_t;
 
 typedef struct {
-    int    n_frames;
+    int    n_frames;       /* GERECHNETE Frames (= n_frames_sel bei Auswahl) */
     int    n_bins;         /* einseitig: fft/2+1 · zweiseitig (I/Q): fft */
     int    fft_size;       /* explizit getragen (ADR-16) */
     int    hop;
     int    two_sided;      /* 0 = reelle FFT · 1 = komplexe I/Q-Variante */
     float  sample_rate_hz;
     const float *mag;      /* zeigt in scratch->mag, row-major */
+
+    /* Abbildung Zeile -> globaler Frame-Index. NULL = Zeile i ist Frame i.
+     * NUR sg_frame_time_ms()/sg_frame_start_ms() dürfen das auflösen — genau
+     * deshalb darf Downstream-Code die Zeit nicht selbst rechnen (ADR-17). */
+    const int *frame_idx;
 } sg_spectrogram_t;
 
 /* Hann-Fenster und Twiddle-Tabelle einmalig füllen. Muss vor sg_compute()
@@ -91,10 +111,22 @@ int sg_frame_count(size_t n, int fft_size, int hop);
 float sg_bin_hz(const sg_spectrogram_t *sg, int bin);
 
 /* Zeit der Framemitte bzw. des Framebeginns [ms] ab erstem Sample.
+ * `frame` ist der ZEILENINDEX im Spektrogramm; die Auflösung auf den globalen
+ * Frame passiert hier drin (frame_idx).
  * EINZIGE Quelle für die Zeitabbildung — Downstream darf das nicht
  * nachrechnen (ADR-17). */
 float sg_frame_time_ms(const sg_spectrogram_t *sg, int frame);
 float sg_frame_start_ms(const sg_spectrogram_t *sg, int frame);
+
+/* Dieselbe Zeitabbildung, aber ohne fertiges Spektrogramm — für die
+ * Frame-Vorauswahl, die ja stattfinden muss, BEVOR gerechnet wird (ADR-54).
+ * `frame` ist hier immer ein globaler Index.
+ * sg_frame_time_ms()/sg_frame_start_ms() rufen genau diese Funktionen auf,
+ * damit es bei einer Auswahl keine zweite, leicht abweichende Zeitformel gibt.
+ * Das wäre der Fehler, der die Regression stumm verschieben würde. */
+float sg_frame_start_ms_at(int frame, int hop, float sample_rate_hz);
+float sg_frame_time_ms_at(int frame, int hop, int fft_size,
+                          float sample_rate_hz);
 
 /* Magnitude an (frame, bin). Keine Bounds-Prüfung (Hot Path). */
 float sg_mag_at(const sg_spectrogram_t *sg, int frame, int bin);

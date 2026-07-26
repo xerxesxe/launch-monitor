@@ -7,12 +7,15 @@ Smash-Faktor extrahiert und per **Serial / MQTT / BLE** ausgibt.
 Low-Cost-Nachbau (~55 €) der Kernfunktion eines Launch-Monitors
 (Vorbild: Shot Scope LM1 / Rapsodo MLM).
 
+- **Projektstand & offene Aufgaben:** [`docs/STATUS.md`](docs/STATUS.md)
+  ← *hier anfangen, auch nach einer Pause*
+- **Hardware-Aufbau:** [`docs/hardware-aufbau.md`](docs/hardware-aufbau.md)
 - **Bedienung** (Flashen, Konsole, Ausgabeformat, Tuning):
-  [`docs/bedienung.md`](docs/bedienung.md) ← *hier anfangen*
+  [`docs/bedienung.md`](docs/bedienung.md)
 - **Entscheidungen, Messungen und Abweichungen von der Spec:**
   [`docs/entscheidungen.md`](docs/entscheidungen.md) ← *hier steht das Warum*
 - **Ursprüngliche Projektbeschreibung:** [`docs/uebergabe.md`](docs/uebergabe.md)
-- **Hardware-Aufbau:** [`docs/steckbrett-aufbau.md`](docs/steckbrett-aufbau.md)
+
 
 > **Status:** Hardware noch nicht eingetroffen. Die Firmware läuft im
 > **Mock-Betrieb** komplett durch (Signalquelle → Ringpuffer → Trigger →

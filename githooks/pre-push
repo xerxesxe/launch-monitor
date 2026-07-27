@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# pre-push — die schnellen Prüfstufen vor jedem Push (~30 s).
+#
+# Budgetfreie Alternative zur CI (.github/workflows/ci.yml, dort blockiert
+# das Actions-Kontingent des privaten Repos). Läuft NICHT: ASan und der
+# Docker-IDF-Build — die dauern Minuten und bleiben ein bewusster manueller
+# Schritt (bedienung.md 5b) bzw. der CI vorbehalten, falls sie mal aktiviert
+# wird.
+#
+# Aktivierung pro Klon (einmalig):   git config core.hooksPath githooks
+# Umgehen im Notfall:                git push --no-verify
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -u
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# cmake liegt auf dieser Maschine unter ~/.local/bin (pip install --user).
+export PATH="$HOME/.local/bin:$PATH"
+
+fail() { echo ""; echo "pre-push: $1 — Push abgebrochen."; \
+         echo "          (Umgehen nur bewusst: git push --no-verify)"; exit 1; }
+
+echo "pre-push: Host-Build ..."
+cmake -S host -B build/host >/dev/null 2>&1 || fail "cmake-Konfiguration bricht"
+# Build-Ausgang WIRKLICH prüfen: nach einem Abbruch läuft ctest sonst mit den
+# alten Binaries weiter und meldet fröhlich "100 % passed" — genau der Fall
+# ist hier schon einmal passiert.
+if ! cmake --build build/host -j"$(nproc)" >/tmp/lm_prepush_build.log 2>&1; then
+    tail -20 /tmp/lm_prepush_build.log
+    fail "Host-Build bricht"
+fi
+
+echo "pre-push: Tests ..."
+if ! ctest --test-dir build/host --output-on-failure >/tmp/lm_prepush_test.log 2>&1; then
+    tail -30 /tmp/lm_prepush_test.log
+    fail "Tests rot"
+fi
+
+echo "pre-push: Firmware-Syntaxcheck (beide Betriebsarten) ..."
+if ! bash host/tools/syntax_check_firmware.sh >/tmp/lm_prepush_syn.log 2>&1; then
+    tail -30 /tmp/lm_prepush_syn.log
+    fail "Syntax-Check bricht"
+fi
+
+echo "pre-push: alles gruen."
+exit 0

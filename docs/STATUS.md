@@ -284,8 +284,22 @@ echte Schläge gegen einen Range-Monitor.
 
 ---
 
-## Remote & CI
+## Remote, pre-push-Hook & CI
 
-Seit 26.07. nachts: **`github.com/xerxesxe/launch-monitor`** (privat), mit CI
-bei jedem Push — Host-Tests, ASan/UBSan und der IDF-Build in beiden
-Betriebsarten (`.github/workflows/ci.yml`).
+Seit 26.07. nachts: **`github.com/xerxesxe/launch-monitor`** (privat).
+
+**Die aktive Absicherung ist der pre-push-Hook** (`githooks/pre-push`,
+~1–2 s): Host-Build mit echtem Ausgangs-Check, alle Tests, Syntax-Check
+beider Betriebsarten — vor jedem Push, lokal, budgetfrei. Aktivierung pro
+Klon einmalig:
+
+```bash
+git config core.hooksPath githooks
+```
+
+Die CI (`.github/workflows/ci.yml`: zusätzlich ASan/UBSan und der echte
+IDF-Build beider Modi) ist eingerichtet, aber **inaktiv** — die Jobs starten
+nicht, weil das GitHub-Konto für private Repos kein Actions-Kontingent frei
+hat („Actions budget is preventing further use"). Sie kostet nichts, solange
+sie nicht läuft, und springt an, sobald das Spending-Limit in den
+GitHub-Billing-Settings freigegeben wird (oder das Repo public ist).

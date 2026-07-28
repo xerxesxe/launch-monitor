@@ -1314,6 +1314,138 @@ hätte alles gekostet.
 
 ---
 
+# Bring-up am echten Gerät (28.07.2026)
+
+## ADR-61 — Erster Kontakt mit Hardware: vier Befunde
+
+Erster Kontakt mit Hardware: Waveshare ESP32-S3-Zero, MAC `3c:0f:02:e4:4a:a8`.
+Der Chip meldet sich als **ESP32-S3 (QFN56) rev v0.2, Dual Core, 240 MHz,
+4 MB Embedded Flash (XMC), 2 MB Embedded PSRAM (AP_3v3), USB-Serial/JTAG** —
+exakt die Annahmen aus ADR-51.
+
+### Was auf Anhieb lief
+
+Die Firmware bootete beim ersten Versuch, alle vier Tasks starteten, das
+`status`-JSON kam. **Block A ist bestanden**: der Mock-Schuss läuft durch die
+komplette Kette bis zum JSON.
+
+Gemessen statt geschätzt:
+
+| Größe | Erwartung | **gemessen** |
+|---|---|---|
+| Ballgeschwindigkeit (Wahrheit 60,0) | ±0,5 % | **60,06** (+0,1 %) |
+| Schlägergeschw. (Wahrheit 42,0) | ±2 % | **41,81** (−0,45 %) |
+| Reproduzierbarkeit über Schüsse | — | **±0,01 m/s** |
+| Sampler-Rate über 100 s | 40.000 Hz | **39.923 Hz** (−0,2 ‰) |
+| Frames pro Auswertung | 8 | **8** (5 Schläger + 3 Ball) |
+| Heap frei nach Task-Start | — | 262.972 B, größter Block 196.608 B |
+| Stack frei (min) | — | sampler 2232 · trigger 2012 · dsp 6224 · output 1652 B |
+
+Die Sampler-Rate bestätigt den Fehlerakkumulator aus ADR-56 (naiv wären es
+6,7 % Abweichung gewesen, gemessen sind 0,02 %). Die Diagnosewerte des
+Analyzers bestätigen die Physik: `club_slope +0,037` (beschleunigt),
+`ball_slope −0,017` (verzögert — der Luftwiderstand aus ADR-6), Fit-Güte
+0,99 / 1,00.
+
+### Befund 1: Die Laufzeit war um Faktor 5 unterschätzt
+
+`analyze_last_us` meldet **13,2 ms**, geschätzt waren 2–3 ms (ADR-54). Das
+sind ~1,65 ms pro Frame statt der angenommenen ~0,4 ms für die reine FFT.
+
+**Unkritisch, aber wichtig zu wissen:** Die Kopier-Deadline aus ADR-41 liegt
+bei 44,8 ms, und `snapshot_missed` blieb über alle Läufe 0. Die Marge ist mit
+3,4× immer noch komfortabel. Trotzdem war die Schätzung falsch, und die
+wahrscheinlichsten Kostenträger sind bekannt: **513 `sqrtf()` pro Frame** für
+die Magnitude plus `log10f()` in der Peak-Suche — beides Bibliotheksaufrufe,
+keine FPU-Einzelbefehle. Wer Laufzeit braucht, rechnet zuerst auf
+Magnitude-QUADRATEN weiter (Median und Peak-Suche sind monoton, es ändert
+sich nur der dB-Faktor) — das spart die Wurzeln ganz. Danach erst `esp-dsp`
+(ADR-15).
+
+Verifiziert wurde außerdem, dass die Konfiguration wirklich ankommt — genau
+die Prüfung, die ADR-47 fordert: im **erzeugten** `sdkconfig` stehen
+`CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240` und `CONFIG_COMPILER_OPTIMIZATION_PERF`.
+Die 13,2 ms sind also die Zahl bei voller Leistung.
+
+### Befund 2: Der Mock-Trigger zündete nie — zwei Zeitbasen, die auseinanderlaufen
+
+`triggers` blieb hartnäckig **0**: Der Sampler legte den Impact, der Trigger
+sah ihn nie. Ursache war ein Zusammenspiel, das kein Host-Test abbilden kann:
+
+- `sampler_task` zählt **driftfrei** (`vTaskDelayUntil`, ADR-56).
+- `trigger_task` führte einen **eigenen** Mock-Zähler und wartete mit
+  `vTaskDelay` — das ist relativ, die Verarbeitungszeit kommt oben drauf.
+  Er lief damit systematisch nach (~1 %).
+- Der Sampler stellt `g_mock_impact_pos` aber schon **80 ms** nach dem Impact
+  wieder auf „kein Schuss".
+
+Nach einer Minute Laufzeit war aus 1 % ein Rückstand von mehreren hundert
+Millisekunden geworden — das Fenster war längst zu, wenn der Trigger-Zähler
+den Impact-Punkt erreichte. Der Klick wurde nie erzeugt.
+
+**Fix:** Der Mikrofon-Mock führt keine eigene Zeit mehr, sondern leitet seine
+Position aus `lm_ring_total()` ab — der gemeinsamen Referenz beider Kanäle.
+Damit ist der Strom per Konstruktion synchron, egal wie die Tasks jittern.
+
+**Lehre:** Zwei Uhren, die dasselbe Ereignis beschreiben sollen, sind ein
+Fehler, kein Implementierungsdetail. Wenn es eine gemeinsame Referenz gibt
+(hier der Ring), muss alles daraus abgeleitet werden.
+
+### Befund 3: „jetzt" bedeutet in den beiden Betriebsarten Verschiedenes
+
+Nach dem Trigger-Fix maß das Gerät den Schläger reproduzierbar **2,1 % zu
+langsam** (41,10 statt 42,0) — reproduzierbar auf 0,01 m/s, also ein
+systematischer Offset, kein Rauschen.
+
+Ursache: `impact_pos_in_ring()` nahm `lm_ring_total()` als „Ende des gerade
+verarbeiteten Mikrofonblocks". Das stimmt für die Hardware, weil
+`i2s_channel_read` **blockiert**, bis der Block vollständig ist. Im
+Mock-Betrieb erzeugt `mock_fill_mic` den Block aber sofort — er liegt relativ
+zum Ring in der **Zukunft**. Der Impact landete dadurch einen ganzen Block
+(640 ADC-Samples = 16 ms) zu früh, und in diesen 16 ms legt der Schlägerkopf
+1,2 m/s zu.
+
+**Fix:** Das Blockende ist jetzt ein Parameter statt einer Annahme; jede
+Betriebsart übergibt, was bei ihr wirklich das Blockende ist. Ergebnis:
+−2,1 % → **−0,45 %**. Der Rest entspricht exakt `TRIGGER_LATENCY_MS` = 2 ms,
+die im Mock gar nicht gelten (sie modellieren Schalllaufzeit und DMA-Puffer)
+— am realen Aufbau ist genau das der zu kalibrierende Wert.
+
+### Befund 4: Das eigene Werkzeug bootete das Board bei jeder Abfrage
+
+`stats` zeigte immer `triggers: 0` — auch nach erfolgreichen Schüssen. Grund
+war nicht die Firmware, sondern `lm_console.py`: **pyserial setzt beim Öffnen
+eines Ports DTR/RTS aktiv, und das USB-Serial/JTAG des S3 macht daraus einen
+Hardware-Reset** (denselben Weg nutzt esptool: „resetting via RTS pin"). Jede
+Diagnose-Abfrage bootete also das Board und nullte damit die Zähler, die sie
+abfragen sollte.
+
+Auffällig wurde es erst am Zeitstempel: `ts=405` bei `samples=8192` — das
+Board war 0,4 s alt, obwohl es seit Minuten lief. **Ohne diesen Quercheck
+hätte die Spur zu einem Firmware-Fehler geführt, den es nicht gibt.**
+Gefixt (`dtr=False`/`rts=False` vor `open()`), und die Regel daraus: Bei
+Diagnosewerten immer prüfen, ob der Zeitstempel zur erwarteten Laufzeit passt.
+
+### Offen: `rec` ist so noch nicht feldtauglich
+
+Der Dump-Weg funktioniert vollständig — Gerät → `rec` → `rec_extract.py` →
+`lm_replay` liefert aus echten Gerätedaten
+`ball 59,79 · club 42,36 · smash 1,41` (Wahrheit 60,0 / 42,0), mit 33 von 45
+gültigen Impact-Kandidaten im Scan.
+
+Aber: `rec` dumpt den **Live-Ring**, und der hält nur 204,8 ms. Beim ersten
+Versuch mit 350 ms Verzögerung war der Schuss bereits herausgelaufen — der
+Replay fand korrekt nichts. Am Abschlagplatz kann niemand schlagen und
+innerhalb von 200 ms `rec` tippen.
+
+**Nächster Schritt:** `rec` muss das Fenster des **letzten Schusses** dumpen
+statt des Live-Rings. `dsp_task` hat dieses Fenster ohnehin schon; es fehlt
+nur eine Rohkopie (6400 × uint16 = 12,8 KB, bei 192 KB freiem Block
+unkritisch). Dann ist der Ablauf: schlagen, in Ruhe `rec` tippen, am Host
+auswerten.
+
+---
+
 ## Offene Punkte nach Schritt 4
 
 Zusätzlich zu den Punkten oben:

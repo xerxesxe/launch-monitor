@@ -1,13 +1,13 @@
 # Projektstand & Übergabe
 
-**Stand: 26.07.2026, abends.** Dieses Dokument ist der Einstiegspunkt für eine
+**Stand: 28.07.2026.** Dieses Dokument ist der Einstiegspunkt für eine
 neue Session ohne Vorwissen. Es sagt: wo wir stehen, was als Nächstes zu tun
 ist, und welche Entscheidungen schon gefallen sind.
 
 Reihenfolge zum Einlesen:
 1. **dieses Dokument** — Stand und offene Aufgaben
 2. [`hardware-aufbau.md`](hardware-aufbau.md) — der Aufbau am Gerät, **ist jetzt dran**
-3. [`entscheidungen.md`](entscheidungen.md) — 60 ADRs mit Messungen, das „Warum"
+3. [`entscheidungen.md`](entscheidungen.md) — 61 ADRs mit Messungen, das „Warum"
 4. [`bedienung.md`](bedienung.md) — Flashen, Konsole, Ausgabeformat
 5. [`uebergabe.md`](uebergabe.md) — die *ursprüngliche* Beschreibung, historisch
 
@@ -26,12 +26,14 @@ Reihenfolge zum Einlesen:
 | 4c. Board festlegen + Frame-Culling | ✅ ADR-51…54 |
 | 4d. Dritter Review: Trigger-Jitter + IDF-Härtung | ✅ ADR-55/56 |
 | 4e. Bring-up-Werkzeuge: rec/replay, `set`, Diagnose, Docker-Build, CI | ✅ ADR-57…60 |
-| **5. Hardware-Bring-up** | ⏭️ **als Nächstes, Anleitung liegt bereit** |
+| **5a. Block A am Gerät: Mock-Schuss → JSON** | ✅ **28.07. bestanden (ADR-61)** |
+| 5b. Block B: Mikrofon, Klatsch-Test | ⏭️ **als Nächstes** — braucht Stiftleisten + INMP441 |
+| 5c. Block C/D: 5-V-Filter, Radar | blockiert: CDM324 + MAX9814 fehlen |
 | 6. MQTT + HA-Discovery | offen |
 | 7. BLE-Skelett | offen |
 | 8. Doku: Tuning-Guide, Spektrogramm-Dump | offen |
 
-**14 Tests grün** unter `-std=gnu11 -pedantic -Wall -Wextra -Werror`,
+**16 Tests grün** unter `-std=gnu11 -pedantic -Wall -Wextra -Werror`,
 ASan+UBSan clean. Verifikation jederzeit:
 
 ```bash
@@ -74,24 +76,47 @@ USB-Anschluss hat. Dann gilt der Pinplan nicht. Schritt 0 in
 
 | Teil | Status |
 |---|---|
-| Waveshare ESP32-S3-Zero (2×) | 🛒 kommt 27.07. |
+| Waveshare ESP32-S3-Zero (2×) | ✅ da, geflasht, Block A bestanden |
 | INMP441 (I2S-Mikrofon) | ✅ vorhanden |
 | **CDM324** Doppler-Radar | ❌ **fehlt**, 6–12 € |
 | **MAX9814** Verstärkermodul | ❌ **fehlt**, 5–9 € |
 | 100 nF / 4,7 Ω / 470 µF | vermutlich im Sortiment |
-| Stiftleisten 2 × 9, 2,54 mm | nur falls die „-M"-Variante ohne Leisten kam |
+| **Stiftleisten 2 × 9, 2,54 mm** | ❌ **fehlen** — Board kam ohne, für Block B nötig |
 | Lötkolben, Steckbrett, Multimeter | vorhanden |
 
-**Block A und B des Aufbaus brauchen kein Radar** — Software im Mock-Betrieb
-und der Mikrofon-Trigger sind also sofort machbar, sobald das Board da ist. Das
-validiert die komplette Kette bis auf den Radarpfad.
+**Block A und B brauchen kein Radar.** Block A ist bestanden (ADR-61);
+Block B braucht nur Stiftleisten und das vorhandene INMP441.
 
 ---
 
-## 🔜 Nächste Aufgabe: Bring-up am Gerät
+## 🔜 Nächste Aufgabe: Block B (Mikrofon)
 
-Die drei Vorarbeiten sind **erledigt**: C6-Änderungen zurückgenommen,
-Waveshare-Pinbelegung recherchiert und eingesetzt, Frame-Culling implementiert.
+**Block A ist am 28.07. bestanden** — die Firmware läuft auf dem echten Board,
+der Mock-Schuss geht durch die komplette Kette (Details und Messwerte in
+ADR-61). Damit ist die Software am Zielchip validiert, ohne ein einziges
+Bauteil.
+
+Was Block B braucht: **2 × 9 Stiftleisten** (2,54 mm) auflöten und das
+vorhandene **INMP441** nach `hardware-aufbau.md` verdrahten (I2S auf
+GPIO11/12/13, L/R an GND). Test: `debug on`, in die Hände klatschen —
+`triggers` muss hochzählen, und mangels Radar kommt ein `reject` mit
+`no_ball_peak`. **Das ist der Erfolg.**
+
+### Flashen unter WSL2 — ohne usbipd, ohne Admin
+
+Der Weg, der sich bewährt hat: Windows hält den COM-Port, WSL das Repo.
+
+```bash
+WPY=/mnt/c/Users/Mother/AppData/Local/Programs/Python/Python313/python.exe
+# 1. Firmware bauen (Docker, siehe bedienung.md 5b), dann nach C:\lm-flash kopieren
+# 2. Flashen:
+cd /mnt/c/lm-flash && "$WPY" -m esptool --chip esp32s3 --port COM3 write-flash @flash_args
+# 3. Konsole:
+"$WPY" host/tools/lm_console.py --port COM3 --cmd stats --listen 4
+```
+
+`lm_console.py` öffnet den Port bewusst **ohne** DTR/RTS — sonst bootet jede
+Abfrage das Board und nullt die Zähler (ADR-61, Befund 4).
 
 Reihenfolge steht in [`hardware-aufbau.md`](hardware-aufbau.md):
 Schritt 0 (Board identifizieren) → Block A (Mock-Betrieb, validiert die Software
@@ -104,13 +129,10 @@ der Host mit derselben Kette auswertet — Tuning ohne Reflash, `bedienung.md`
 5a) und **`set <name> <wert>`** auf der Konsole (Tuning-Werte zur Laufzeit,
 ohne Neubau).
 
-**Beim ersten Boot zwei Zahlen mitnehmen:**
-
-1. Der Boot-Banner gibt `free`, `min_free` und `largest_internal` aus — damit
-   wird die RAM-Rechnung (81,3 KiB statisch für die Messpuffer, ADR-54)
-   verifiziert statt geschätzt.
-2. Das Debug-Log zeigt die Dauer von `shot_analyze()`. Erwartung nach dem
-   Culling: **~2–3 ms** (8 statt 22 FFTs). Das ist gerechnet, nicht gemessen.
+**Am Gerät gemessen (28.07., ADR-61):** Heap nach Task-Start 262.972 B
+frei (größter Block 196.608 B), Auswertung **13,2 ms** (geschätzt waren
+2–3 ms — die Deadline von 44,8 ms hält trotzdem mit 3,4× Marge),
+Sampler-Rate 39.923 Hz über 100 s, Ball +0,1 % / Schläger −0,45 %.
 
 ---
 
@@ -275,7 +297,9 @@ echte Schläge gegen einen Range-Monitor.
    aus echten Aufnahmen.
 4. **`LM_PEAK_ABS_MIN_MAG`** ist gegen Float-Residuen dimensioniert, nicht gegen
    den realen ADC-Rauschteppich. Am Aufbau nachziehen.
-5. **Laufzeit auf dem S3** ist gerechnet (~2–3 ms), nicht gemessen.
+5. ~~**Laufzeit auf dem S3** ist gerechnet~~ → **gemessen: 13,2 ms**
+   (ADR-61). Optimierung liegt bereit, falls je nötig: Magnitude-Quadrate
+   statt 513 `sqrtf()` pro Frame.
 6. **`dump` (Spektrogramm-CSV)** fehlt noch — der Analyzer behält das
    Spektrogramm nicht über den Aufruf hinaus. Schritt 8.
 7. **Spannung am Radar messen.** Der RC-Filter kostet Spannung: 10 Ω bei 40 mA

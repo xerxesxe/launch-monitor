@@ -64,18 +64,27 @@ static void drain_tune(lm_trigger_cfg_t *cfg)
 
 /* Aus dem Mikrofon-Trigger die Impact-Position im ADC-Ring bestimmen.
  *
- * behind_mic: Mikrofon-Samples zwischen Impact und dem Ende der gerade
- * verarbeiteten Daten (lm_trigger_elapsed - trigger_pos). Das Blockende ist
- * "jetzt" (der Ring-Stand wird direkt nach dem Feed gelesen); der Impact liegt
- * also behind_mic Mikrofon-Takte plus die feste Restlatenz zurueck. */
-static size_t impact_pos_in_ring(double behind_mic)
+ * ring_at_block_end: Ring-Stand (ADC-Samples), der dem ENDE des gerade
+ *   verarbeiteten Mikrofonblocks entspricht.
+ * behind_mic: Mikrofon-Samples zwischen Impact und ebendiesem Blockende
+ *   (lm_trigger_elapsed - trigger_pos).
+ *
+ * ⚠ Warum das Blockende ein PARAMETER ist und nicht hier gelesen wird
+ * (ADR-61): In den beiden Betriebsarten bedeutet "jetzt" etwas anderes.
+ * i2s_channel_read BLOCKIERT, bis der Block vollständig ist — dort ist der
+ * aktuelle Ring-Stand tatsächlich das Blockende. mock_fill_mic erzeugt den
+ * Block dagegen sofort; er liegt relativ zum Ring in der ZUKUNFT. Mit
+ * lm_ring_total() für beide lag der Impact im Mock-Betrieb um einen ganzen
+ * Block (640 ADC-Samples = 16 ms) zu früh — am Gerät als reproduzierbare
+ * −2,1 % Schlägergeschwindigkeit gemessen, weil der Schlägerkopf in diesen
+ * 16 ms noch 1,2 m/s zulegt. */
+static size_t impact_pos_in_ring(size_t ring_at_block_end, double behind_mic)
 {
-    const size_t now = lm_ring_total(&g_app.ring);
     const double back_ms = (double)TRIGGER_LATENCY_MS
         + behind_mic * 1000.0 / (double)LM_I2S_SAMPLE_RATE_HZ;
     const size_t back =
         (size_t)(back_ms / 1000.0 * (double)LM_ADC_SAMPLE_RATE_HZ);
-    return (now > back) ? (now - back) : 0;
+    return (ring_at_block_end > back) ? (ring_at_block_end - back) : 0;
 }
 
 void trigger_task(void *arg)
@@ -106,23 +115,48 @@ void trigger_task(void *arg)
     const TickType_t period = pdMS_TO_TICKS((MIC_BLOCK * 1000) / LM_I2S_SAMPLE_RATE_HZ);
     ESP_LOGI(TAG, "MOCK: Mikrofonkanal aus mock_signal");
 
+    const double ratio = (double)LM_I2S_SAMPLE_RATE_HZ
+                       / (double)LM_ADC_SAMPLE_RATE_HZ;
+
     for (;;) {
         drain_tune(&cfg);
 
+        /* ⚠ ZEITBASIS AN DEN RING KOPPELN (ADR-61). NICHT den internen
+         * Zähler des Mock-States weiterlaufen lassen!
+         *
+         * Am Gerät gemessen: So gebaut, triggerte der Mock-Schuss NIE
+         * (`triggers` blieb 0). Grund: sampler_task zählt driftfrei
+         * (vTaskDelayUntil), dieser Task wartet mit vTaskDelay RELATIV —
+         * die Verarbeitungszeit kommt oben drauf, also läuft sein eigener
+         * Zähler systematisch nach (~1 %). Der Sampler stellt
+         * g_mock_impact_pos aber schon 80 ms nach dem Impact wieder auf
+         * "kein Schuss". Nach einer Minute Laufzeit sind aus 1 % mehrere
+         * hundert Millisekunden Rückstand geworden — das Fenster ist längst
+         * zu, wenn dieser Zähler den Impact-Punkt erreicht.
+         *
+         * lm_ring_total() ist die gemeinsame Referenz beider Kanäle. Daraus
+         * abgeleitet, ist der Mikrofonstrom per Konstruktion synchron, egal
+         * wie sehr die Tasks jittern. */
+        const size_t ring_before = lm_ring_total(&g_app.ring);
+        mic.pos = (size_t)((double)ring_before * ratio);
+
         /* Impact-Position in Mikrofon-Samples umrechnen. */
         size_t mic_impact = (size_t)-1;
-        if (g_mock_impact_pos != (size_t)-1) {
-            const double ratio = (double)LM_I2S_SAMPLE_RATE_HZ
-                               / (double)LM_ADC_SAMPLE_RATE_HZ;
-            /* Beide Kanaele starten gemeinsam, also skaliert die Position. */
+        if (g_mock_impact_pos != (size_t)-1)
             mic_impact = (size_t)((double)g_mock_impact_pos * ratio);
-        }
         mock_fill_mic(&mic, &mic_cfg, mic_impact, fblk, MIC_BLOCK);
+
+        /* Der eben erzeugte Block deckt ADC-seitig [ring_before, +MIC_BLOCK/
+         * ratio) ab — sein Ende liegt also VOR uns, nicht bei lm_ring_total()
+         * (ADR-61). */
+        const size_t ring_at_end =
+            ring_before + (size_t)((double)MIC_BLOCK / ratio);
 
         double pos = 0.0;
         if (lm_trigger_feed(&trig, &cfg, fblk, MIC_BLOCK, &pos) == 1) {
             const double behind = lm_trigger_elapsed(&trig) - pos;
-            lm_impact_evt_t evt = { impact_pos_in_ring(behind), lm_now_ms() };
+            lm_impact_evt_t evt = { impact_pos_in_ring(ring_at_end, behind),
+                                    lm_now_ms() };
             ++g_app.stats.triggers;
             if (xQueueSend((QueueHandle_t)g_impact_queue, &evt, 0) != pdTRUE)
                 ++g_app.stats.queue_dropped;
@@ -179,9 +213,15 @@ void trigger_task(void *arg)
         if (lm_trigger_feed(&trig, &cfg, fblk, n, &pos) == 1) {
             /* pos herausrechnen (ADR-55): Der Impact kann irgendwo im Block
              * liegen; vom Blockende aus geschaetzt waeren das bis zu 16 ms
-             * Jitter — mehr als der gesamte Rand des Schlaegerfensters. */
+             * Jitter — mehr als der gesamte Rand des Schlaegerfensters.
+             *
+             * Hier IST der aktuelle Ring-Stand das Blockende, weil
+             * i2s_channel_read blockiert, bis der Block vollstaendig ist
+             * (anders als im Mock-Pfad, ADR-61). */
             const double behind = lm_trigger_elapsed(&trig) - pos;
-            lm_impact_evt_t evt = { impact_pos_in_ring(behind), lm_now_ms() };
+            lm_impact_evt_t evt = { impact_pos_in_ring(
+                                        lm_ring_total(&g_app.ring), behind),
+                                    lm_now_ms() };
             ++g_app.stats.triggers;
             if (xQueueSend((QueueHandle_t)g_impact_queue, &evt, 0) != pdTRUE)
                 ++g_app.stats.queue_dropped;

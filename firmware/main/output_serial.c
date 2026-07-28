@@ -218,10 +218,14 @@ void lm_console_dispatch(const char *line)
                             lm_ring_total(&g_app.ring), &ctx) > 0)
             emit_line(s_json);
         /* Stack-Watermarks (ADR-59): die 4096/8192 aus app_main sind geraten;
-         * hier steht, wie viel WIRKLICH uebrig ist (Minimum seit Boot, Worte).
+         * hier steht, wie viel WIRKLICH uebrig ist (Minimum seit Boot).
+         * Einheit ist BYTES — anders als im Vanilla-FreeRTOS, wo dieselbe
+         * Funktion Worte liefert. Am Gerät gegengerechnet: dsp meldete 6224
+         * bei 8192 Bytes Stack (also 1968 benutzt); in Worten wären 6224
+         * mehr als der ganze Stack.
          * Als Kommentar, nicht im JSON — es ist Bring-up-Info, kein Datensatz. */
         {
-            printf("# stack min frei (Worte):");
+            printf("# stack min frei (Bytes):");
             for (int i = 0; i < LM_TASK_COUNT; ++i)
                 if (g_task_handles[i])
                     printf(" %s=%u", g_task_names[i],

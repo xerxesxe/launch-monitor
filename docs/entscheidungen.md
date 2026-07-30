@@ -1446,6 +1446,35 @@ auswerten.
 
 ---
 
+## ADR-62 — Block B: Mikrofon und echter ADC am Gerät verifiziert (29.07.2026)
+
+INMP441 auf dem Steckbrett (I2S WS/SCK/SD auf GPIO11/12/13, L/R an GND),
+Hardware-Firmware (`LM_MOCK_ADC=0`), 45 s Klatsch-Test:
+
+```
+triggers: 15 · rejects: 15 · no_ball: 15 · snapshot_missed: 0
+```
+
+**15 von 15 Klatschern erkannt**, jeder löste eine vollständige Auswertung aus,
+jede endete korrekt mit `no_ball_peak`. Damit sind verifiziert: I2S-Anbindung
+und Slot-Konfiguration (Philips, 24 bit in 32-bit-Slots — die Annahme aus dem
+zweiten Review), die Trigger-Logik unter realem Raumschall (kein Phantom-Trigger
+in 45 s, keine Doppelauslösung), `adc_continuous` per DMA (`samples` wächst
+kontinuierlich) und der Snapshot unter Last.
+
+Zwei Beobachtungen, die mehr wert sind als der Test selbst:
+
+**Die Auswertung dauert auf echten Daten 9,75–9,86 ms** (±1 %), im Mock waren
+es 13,2 ms. Plausibel: Im Rauschen findet die Peak-Suche nichts, was den
+teuren Interpolations- und Regressionspfad auslöst. Die Deadline aus ADR-41
+hat damit 4,5× Marge.
+
+**Null Phantom-Schüsse, obwohl der Analogeingang frei in der Luft hing.** Ein
+offener ADC-Pin fängt normalerweise Störungen ein; 15 Auswertungen ergaben
+`club_frames: 0, ball_frames: 0`. Das ist der absolute Energieboden aus
+ADR-7b, der genau gegen diesen Fall eingebaut wurde — hier erstmals an echter
+Hardware bestätigt, und zwar unter ungünstigeren Bedingungen als im Betrieb.
+
 ## Offene Punkte nach Schritt 4
 
 Zusätzlich zu den Punkten oben:

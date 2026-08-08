@@ -1738,14 +1738,24 @@ Antennenkeule, die beim CDM324 relativ eng ist.
 Schritt, nicht als Machbarkeitsfrage. Er ist klein, dafür sehr schnell, was ihn
 weit von jedem Clutter im unteren Spektrum wegrückt.
 
-## ADR-67 — Golfball ist detektierbar; der 7617-Hz-Störer tarnt sich als Schläger
+## ADR-67 — Der 7617-Hz-Störer tarnt sich als Schläger
 
-**Versuch.** Golfbälle mehrfach von Hand geworfen, Auswertung über den normalen
-Trigger-Weg (`debug on`, 60 s mitgelauscht). Ein Ball ist nur Millisekunden im
-Strahl — ein 205-ms-`rec`-Fenster träfe ihn fast nie, der Mikrofon-Trigger
-dagegen zuverlässig. 17 Events.
+**Versuch.** Ein Golfball wurde mit der Hand auf dem Schreibtisch vor dem Radar
+hin- und hergerollt, Auswertung über den normalen Trigger-Weg (`debug on`,
+60 s mitgelauscht). 17 Events.
 
-**Befund 1: Der Ball wird gesehen.**
+**Befund 1 ist ZURÜCKGEZOGEN.** Die erste Fassung ging von *geworfenen* Bällen
+aus und wertete die Tabelle unten als Nachweis, dass ein Golfball detektierbar
+ist. Der Versuch war ein anderer: gerollt, nicht geworfen. Ein gerollter Ball
+läuft mit 0,5–2 m/s, eine Hand mit 1–3 m/s — **die gemessenen 6,94 bis
+16,29 m/s passen zu keinem von beiden**. Woher sie stammen, ist offen; sie
+können Artefakte oder Mischungen aus Hand, Ball und Störer sein.
+
+Damit ist die Frage aus dem ADR-66-Nachtrag — reflektiert ein Golfball stark
+genug? — **weiterhin unbeantwortet**. Sie braucht einen Versuch mit *bekanntem*
+Ziel und *bekannter* Geschwindigkeit, gegen den sich die Messung prüfen lässt.
+
+*(Tabelle bleibt als Rohbefund stehen, ohne die frühere Deutung.)*
 
 | club_speed | SNR | slope | fit |
 |---|---|---|---|
@@ -1754,14 +1764,20 @@ dagegen zuverlässig. 17 Events.
 | 15,73 m/s | 14,0 dB | 0,0000 | 0,50 |
 | 16,29 m/s | 18,9 dB | 0,1802 | 0,10 |
 
-Plausible Wurfgeschwindigkeiten bei 14–19 dB Signalabstand. Der erste Eintrag
-zeigt ein Objekt, das während der Messung **abbremst** — das Verhalten eines
-fliegenden Balls. Das im Nachtrag zu ADR-66 erwogene Risiko, ein Golfball
-könnte zu schwach reflektieren, ist damit ausgeräumt.
+Die Ablehnung als `no_ball_peak` ist unabhängig davon **korrekt**: Die Analyse
+sucht zwei Objekte (Schläger vor dem Impact, Ball danach). Vor dem Radar bewegte
+sich nur eines; es landet im Schläger-Fenster, danach ist nichts mehr da.
 
-Die Ablehnung als `no_ball_peak` ist dabei **korrekt**: Die Analyse sucht zwei
-Objekte (Schläger vor dem Impact, Ball danach). Beim Werfen existiert nur eines;
-es landet im Schläger-Fenster, danach ist nichts mehr da.
+**Methodische Lehre.** Drei Deutungen dieses Tages mussten zurückgenommen
+werden, weil der Versuchsaufbau angenommen statt erfragt wurde: der
+Handbewegungstest (ADR-63, konnte ohne Impact nie auslösen), das „Backblech"
+(war Pappe) und dieser hier (gerollt, nicht geworfen). Die Messwerte waren
+jedes Mal korrekt — die Geschichte darum herum nicht.
+
+> Vor jeder Messung festhalten: **welches Ziel, welche Bewegung, welcher
+> Abstand, welche erwartete Geschwindigkeit.** Ohne Erwartungswert lässt sich
+> ein Messergebnis nicht widerlegen, und was nicht widerlegbar ist, ist kein
+> Nachweis.
 
 **Befund 2: Der Störer hat einen Fingerabdruck.** Sechs Events meldeten
 `phantom_same_bin` mit 47,35 / 47,04 / 47,09 / 47,39 / 47,14 / 47,32 m/s —

@@ -1692,3 +1692,41 @@ keine Fußnote.**
   des Nahfelds und immer noch unter dem Störteppich.
 - Die ESP32-interne Linie bei 15 874 Hz (98,6 m/s) bleibt bestehen. Außerhalb
   des Nutzbereichs, daher vorerst zurückgestellt.
+
+### Nachtrag zu ADR-66 — echter Doppler auf 1 m, und was daraus für den Ball folgt
+
+Drei weitere Messungen haben den Nachweis präzisiert und eine Erwartung
+korrigiert.
+
+**Armschwung, ~1 m, ~3 m/s.** Kein Peak im erwarteten Band (400–700 Hz bei
+**0,93×**). Stattdessen wuchs eine Gruppe bei 5308/5366/5459 Hz um das 12- bis
+16-fache — 33 m/s, für einen Arm ausgeschlossen. Zusammen mit einem um 0,2 V
+gewanderten Gleichanteil deutet das auf AGC-Reaktion und Intermodulation, nicht
+auf ein Echo.
+
+**Backblech, ~1 m, von Hand bewegt.** Klarer Treffer:
+
+| | Ruhe | Blech | Faktor |
+|---|---|---|---|
+| Peak 249,0 Hz (1,55 m/s) | 1 120 | 7 472 | **6,7×** |
+| Band 200–400 Hz | 6 643 | 15 988 | 2,41× |
+
+Entscheidend ist die **zeitliche Stabilität**: vier aufeinanderfolgende Frames
+mit 234,4 / 234,4 / 273,4 / 234,4 Hz. Ein Störer wandert, ein Rauschmaximum
+springt — ein Ziel bleibt stehen.
+
+**Korrektur zum Hauptteil.** Der dort dokumentierte 58,6-Hz-Ausschlag bei 30 cm
+war mit hoher Wahrscheinlichkeit doch der Nahfeld-Effekt (Amplitudenmodulation
+durch den Abstand), nicht Doppler — der als Vorbehalt notierte Fall ist also
+eingetreten. Der belastbare Nachweis ist der Backblech-Versuch.
+
+**Zielstärke ist die eigentliche Grenze.** Bei 24 GHz ist ein Arm im Ärmel ein
+schlechtes Ziel (Stoff absorbiert, Oberfläche weich und gekrümmt), Metall ein
+gutes. Die Empfindlichkeit reicht für Metall auf 1 m, für einen Arm nicht.
+
+**Risiko für das Vorhaben:** Ein Golfball ist ebenfalls ein schwaches Ziel —
+Kunststoff, klein, rund. Der Schlägerkopf dagegen ist Metall und groß. Es ist
+damit zu rechnen, dass der Schläger sauber erscheint und der Ball an dieselbe
+Grenze stößt wie der Arm. Das ist vor jeder weiteren Kalibrierung zu klären;
+fällt es negativ aus, betrifft es die Machbarkeit des Smash-Faktors, nicht nur
+dessen Genauigkeit.

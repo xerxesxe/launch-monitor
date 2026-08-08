@@ -1737,3 +1737,52 @@ Antennenkeule, die beim CDM324 relativ eng ist.
 **Konsequenz.** Der Golfball bleibt zu prüfen — aber als normaler nächster
 Schritt, nicht als Machbarkeitsfrage. Er ist klein, dafür sehr schnell, was ihn
 weit von jedem Clutter im unteren Spektrum wegrückt.
+
+## ADR-67 — Golfball ist detektierbar; der 7617-Hz-Störer tarnt sich als Schläger
+
+**Versuch.** Golfbälle mehrfach von Hand geworfen, Auswertung über den normalen
+Trigger-Weg (`debug on`, 60 s mitgelauscht). Ein Ball ist nur Millisekunden im
+Strahl — ein 205-ms-`rec`-Fenster träfe ihn fast nie, der Mikrofon-Trigger
+dagegen zuverlässig. 17 Events.
+
+**Befund 1: Der Ball wird gesehen.**
+
+| club_speed | SNR | slope | fit |
+|---|---|---|---|
+| 6,94 m/s | 18,5 dB | −0,0901 | 0,88 |
+| 13,56 m/s | 15,2 dB | 0,0000 | 0,50 |
+| 15,73 m/s | 14,0 dB | 0,0000 | 0,50 |
+| 16,29 m/s | 18,9 dB | 0,1802 | 0,10 |
+
+Plausible Wurfgeschwindigkeiten bei 14–19 dB Signalabstand. Der erste Eintrag
+zeigt ein Objekt, das während der Messung **abbremst** — das Verhalten eines
+fliegenden Balls. Das im Nachtrag zu ADR-66 erwogene Risiko, ein Golfball
+könnte zu schwach reflektieren, ist damit ausgeräumt.
+
+Die Ablehnung als `no_ball_peak` ist dabei **korrekt**: Die Analyse sucht zwei
+Objekte (Schläger vor dem Impact, Ball danach). Beim Werfen existiert nur eines;
+es landet im Schläger-Fenster, danach ist nichts mehr da.
+
+**Befund 2: Der Störer hat einen Fingerabdruck.** Sechs Events meldeten
+`phantom_same_bin` mit 47,35 / 47,04 / 47,09 / 47,39 / 47,14 / 47,32 m/s —
+durchweg `slope ≈ 0` bei `fit = 1,00`. 47,3 m/s ≙ **7617 Hz**, exakt die Linie,
+die heute in jedem Spektrum auftauchte (auch in Ruhe, siehe ADR-65).
+
+**Entscheidung: Nicht das Frequenzband sperren, sondern die Konstanz erkennen.**
+Ein Notch bei 7617 Hz wäre riskant, weil 47 m/s eine völlig realistische
+Schlägergeschwindigkeit ist — ein Sperrband dort würde echte Schüsse
+verschlucken. Das tragfähige Kriterium ist nicht die Lage des Peaks, sondern
+sein Verhalten:
+
+> Ein reales Ziel wird durch Luftwiderstand langsamer. Ein stehender Ton nicht.
+> `slope ≈ 0` **bei gleichzeitig** `fit ≈ 1,00` ist keine gute Messung, sondern
+> die Signatur eines Störers: eine perfekt gefittete Waagerechte.
+
+Die Schwelle ist noch zu bestimmen (echte Schüsse liefern Vergleichsdaten). Ein
+zu scharfes Kriterium verwirft langsame, wenig gebremste Ziele — deshalb muss
+**beides** zutreffen, nicht nur die flache Steigung.
+
+**Nebenbefund.** Die Events melden weiterhin `gain_db: 50`. Die Korrektur auf 40
+(ADR-65) ist zwar in `config.h`, aber seither wurde nicht neu geflasht. Reine
+Etikettierung, ohne Einfluss auf die Messung — vor der nächsten Aufzeichnungs-
+reihe aber zu flashen, sonst sind die Mitschnitte wieder falsch beschriftet.

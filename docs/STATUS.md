@@ -79,61 +79,57 @@ USB-Anschluss hat. Dann gilt der Pinplan nicht. Schritt 0 in
 |---|---|
 | Waveshare ESP32-S3-Zero (2×) | ✅ da, geflasht, Block A bestanden |
 | INMP441 (I2S-Mikrofon) | ✅ vorhanden |
-| **CDM324** Doppler-Radar | ❌ **fehlt**, 6–12 € |
-| **MAX9814** Verstärkermodul | ❌ **fehlt**, 5–9 € |
-| 100 nF / 4,7 Ω / 470 µF | vermutlich im Sortiment |
-| **Stiftleisten 2 × 9, 2,54 mm** | ❌ **fehlen** — Board kam ohne, für Block B nötig |
+| **CDM324** Doppler-Radar | ✅ da, verdrahtet (ICQUANZX-Klon, IPM-165-kompatibel) |
+| **MAX9814** Verstärkermodul | ✅ da, Kapsel abgelötet, 40 dB |
+| Koppel-C 0,1 µF / Puffer 330 µF | ✅ verbaut · **Serienwiderstand entfällt** (ADR-63) |
+| Stiftleisten 2 × 9 | ✅ gelötet |
 | Lötkolben, Steckbrett, Multimeter | vorhanden |
 
-**Block A und B brauchen kein Radar.** Block A ist bestanden (ADR-61);
-Block B braucht nur Stiftleisten und das vorhandene INMP441.
+**Alle Teile sind verbaut.** Blöcke A, B und die Verdrahtung von C/D sind
+durch — offen ist nur noch der Funktionsnachweis der Radarkette.
 
 ---
 
-## 🔜 Nächste Aufgabe: Block B (Mikrofon)
+## 🔜 Nächste Aufgabe: Handbewegungstest (5d)
 
-**Block A ist am 28.07. bestanden** — die Firmware läuft auf dem echten Board,
-der Mock-Schuss geht durch die komplette Kette (Details und Messwerte in
-ADR-61). Damit ist die Software am Zielchip validiert, ohne ein einziges
-Bauteil.
-
-Was Block B braucht: **2 × 9 Stiftleisten** (2,54 mm) auflöten und das
-vorhandene **INMP441** nach `hardware-aufbau.md` verdrahten (I2S auf
-GPIO11/12/13, L/R an GND). Test: `debug on`, in die Hände klatschen —
-`triggers` muss hochzählen, und mangels Radar kommt ein `reject` mit
-`no_ball_peak`. **Das ist der Erfolg.**
-
-### Flashen unter WSL2 — ohne usbipd, ohne Admin
-
-Der Weg, der sich bewährt hat: Windows hält den COM-Port, WSL das Repo.
+Alles ist verdrahtet und lebendig. **Der eine offene Nachweis:** erscheint eine
+Bewegung als Frequenz?
 
 ```bash
 WPY=/mnt/c/Users/Mother/AppData/Local/Programs/Python/Python313/python.exe
-# 1. Firmware bauen (Docker, siehe bedienung.md 5b), dann nach C:\lm-flash kopieren
-# 2. Flashen:
+"$WPY" host/tools/lm_console.py --port COM3 --cmd "debug on" --listen 45
+```
+
+Während dessen die **Hand langsam ~30 cm vor der goldenen Antennenfläche**
+bewegen. Erwartet werden `shot`- oder `reject`-Events mit
+Geschwindigkeitswerten. Kommt nichts, ist die Reihenfolge:
+`rec` dumpen → `lm_replay --scan` → Spektrum ansehen.
+
+Danach: Gain und `TRIGGER_LATENCY_MS` kalibrieren, Ball von Hand werfen
+(5–15 m/s erwartet).
+
+### Flashen unter WSL2 — ohne usbipd, ohne Admin
+
+Windows hält den COM-Port, WSL das Repo:
+
+```bash
+# Firmware bauen (Docker, bedienung.md 5b), nach C:\lm-flash kopieren, dann:
 cd /mnt/c/lm-flash && "$WPY" -m esptool --chip esp32s3 --port COM3 write-flash @flash_args
-# 3. Konsole:
-"$WPY" host/tools/lm_console.py --port COM3 --cmd stats --listen 4
 ```
 
 `lm_console.py` öffnet den Port bewusst **ohne** DTR/RTS — sonst bootet jede
 Abfrage das Board und nullt die Zähler (ADR-61, Befund 4).
 
-Reihenfolge steht in [`hardware-aufbau.md`](hardware-aufbau.md):
-Schritt 0 (Board identifizieren) → Block A (Mock-Betrieb, validiert die Software
-ohne jedes Bauteil) → Block B (Mikrofon, Klatsch-Test) → Block C (5-V-Filter,
-Spannung messen) → Block D (Radar, Handbewegungstest).
+### Am Gerät gemessen
 
-Dafür stehen seit ADR-57/58 zwei Werkzeuge bereit, die den Zyklus drastisch
-verkürzen: **`rec` + `lm_replay`** (jeder echte Schlag wird eine Datei, die
-der Host mit derselben Kette auswertet — Tuning ohne Reflash, `bedienung.md`
-5a) und **`set <name> <wert>`** auf der Konsole (Tuning-Werte zur Laufzeit,
-ohne Neubau).
-
-**Am Gerät gemessen (28.07., ADR-61):** Heap nach Task-Start 262.972 B
-frei (größter Block 196.608 B), Auswertung **13,2 ms** (geschätzt waren
-2–3 ms — die Deadline von 44,8 ms hält trotzdem mit 3,4× Marge),
-Sampler-Rate 39.923 Hz über 100 s, Ball +0,1 % / Schläger −0,45 %.
+| Größe | Wert | Quelle |
+|---|---|---|
+| Ball / Schläger im Mock | +0,1 % / −0,45 % | ADR-61 |
+| Klatsch-Test | 15/15 Trigger, 0 Phantom | ADR-62 |
+| Auswertung | 9,8 ms (echt) · 13,2 ms (Mock) | ADR-61/62 |
+| Sampler-Rate | 39.923 Hz über 100 s | ADR-61 |
+| Heap frei nach Task-Start | 262.972 B (größter Block 196.608 B) | ADR-61 |
+| ADC-Arbeitspunkt am Radar | 1,39 V ± 31 mV Rauschen | ADR-63 |
 
 ---
 

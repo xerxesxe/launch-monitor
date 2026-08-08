@@ -1647,3 +1647,48 @@ funktionieren: Die Auswertung wird vom **Mikrofon** ausgelöst, und eine
 Handbewegung macht keinen Knall. Erst der Weg über `rec` (am Trigger vorbei)
 und der Vergleich gegen eine echte Ruhemessung haben die Frage entschieden.
 Ein Bewegungs-Dump ohne Gegenprobe hätte den Störer als Erfolg ausgewiesen.
+
+## ADR-66 — Funktionsnachweis: Bewegung erscheint als Frequenz
+
+**Ergebnis.** Nach der Neuverdrahtung der Analogseite reagiert das Spektrum
+erstmals auf eine Handbewegung, und zwar **schmalbandig**:
+
+| | Ruhe | Bewegung | Faktor |
+|---|---|---|---|
+| Band 20–100 Hz | 3 964 | 70 339 | **17,7×** |
+| Peak 58,6 Hz | 1 871 | 25 250 | **13,5×** |
+| Std-Abw gesamt | 15,58 | 40,20 | 2,6× |
+| alle übrigen Bänder | — | — | 0,9–1,05× |
+
+Dass **nur** das unterste Band anspricht und der Rest unverändert liegenbleibt,
+ist der Unterschied zwischen Echo und Störung. Frühere Messungen hoben stets
+alle Bänder gleichmäßig an — das war die Selbstschwingung (ADR-65).
+
+58,6 Hz = 0,36 m/s. Langsamer als die Erwartung von 1,5 m/s (≙ 240 Hz), aber
+plausibel: Doppler misst nur die **radiale** Komponente, und bei einer
+Hin-und-Her-Bewegung liegt viel Zeit nahe den Umkehrpunkten.
+
+**Was den Unterschied gemacht hat.** Die Analogseite, nicht die Software:
+- Verstärker unmittelbar neben das Radar, IF-Strecke von ~5 cm auf ~2 cm
+- **blanken, frei stehenden Eingangsdraht** durch kurzen isolierten ersetzt —
+  eine nackte Litze am Eingang eines 40-dB-Verstärkers mit AGC ist eine Antenne
+- Masse als Rückweg dicht neben der Signalleitung statt über die Schiene
+
+Störband 5–7 kHz danach bei **0,32×** des Ausgangswerts.
+
+**Zwischenfall.** Beim Anlöten des Masserückwegs lag das Mikrofon-Pad an **Plus**
+statt an GND — Kurzschluss quer durch den Chip, das Modul rauchte. Es hat
+überlebt (Arbeitspunkt wieder 1,352 V). Vorzeichen war ein Arbeitspunkt von
+2,100 V statt 1,25 V in der Messung **davor**; der Befund wurde notiert, aber
+nicht zum Anlass genommen, die Messreihe zu stoppen und die Verdrahtung zu
+prüfen. **Regel daraus: Ein unerklärter Arbeitspunkt ist ein Abbruchgrund,
+keine Fußnote.**
+
+**Offen.**
+- Bei 30 cm liegt die Hand im **Nahfeld**; ein Teil des Ausschlags kann
+  Amplitudenmodulation durch den Abstand sein statt reiner Doppler. Für den
+  Funktionsnachweis unerheblich, für die Kalibrierung nicht.
+- Nächster Test: schneller Armschwung aus ~1 m (~3 m/s ≙ ~480 Hz) — außerhalb
+  des Nahfelds und immer noch unter dem Störteppich.
+- Die ESP32-interne Linie bei 15 874 Hz (98,6 m/s) bleibt bestehen. Außerhalb
+  des Nutzbereichs, daher vorerst zurückgestellt.

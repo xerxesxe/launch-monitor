@@ -1693,7 +1693,7 @@ keine Fußnote.**
 - Die ESP32-interne Linie bei 15 874 Hz (98,6 m/s) bleibt bestehen. Außerhalb
   des Nutzbereichs, daher vorerst zurückgestellt.
 
-### Nachtrag zu ADR-66 — echter Doppler auf 1 m, und was daraus für den Ball folgt
+### Nachtrag zu ADR-66 — echter Doppler auf 1 m
 
 Drei weitere Messungen haben den Nachweis präzisiert und eine Erwartung
 korrigiert.
@@ -1704,7 +1704,7 @@ korrigiert.
 gewanderten Gleichanteil deutet das auf AGC-Reaktion und Intermodulation, nicht
 auf ein Echo.
 
-**Backblech, ~1 m, von Hand bewegt.** Klarer Treffer:
+**Pappe, ~1 m, von Hand bewegt.** Klarer Treffer:
 
 | | Ruhe | Blech | Faktor |
 |---|---|---|---|
@@ -1720,13 +1720,20 @@ war mit hoher Wahrscheinlichkeit doch der Nahfeld-Effekt (Amplitudenmodulation
 durch den Abstand), nicht Doppler — der als Vorbehalt notierte Fall ist also
 eingetreten. Der belastbare Nachweis ist der Backblech-Versuch.
 
-**Zielstärke ist die eigentliche Grenze.** Bei 24 GHz ist ein Arm im Ärmel ein
-schlechtes Ziel (Stoff absorbiert, Oberfläche weich und gekrümmt), Metall ein
-gutes. Die Empfindlichkeit reicht für Metall auf 1 m, für einen Arm nicht.
+**Die Empfindlichkeit ist besser als gedacht.** Das Ziel war **Pappe**, nicht
+Metall — bei 24 GHz ein *schwacher* Reflektor. Ein 6,7-facher Ausschlag auf 1 m
+mit einem solchen Ziel spricht für eine brauchbare Reichweitenreserve.
 
-**Risiko für das Vorhaben:** Ein Golfball ist ebenfalls ein schwaches Ziel —
-Kunststoff, klein, rund. Der Schlägerkopf dagegen ist Metall und groß. Es ist
-damit zu rechnen, dass der Schläger sauber erscheint und der Ball an dieselbe
-Grenze stößt wie der Arm. Das ist vor jeder weiteren Kalibrierung zu klären;
-fällt es negativ aus, betrifft es die Machbarkeit des Smash-Faktors, nicht nur
-dessen Genauigkeit.
+Eine erste Fassung dieses Nachtrags erklärte den unsichtbaren Arm mit
+Zielstärke („Metall gut, Stoff schlecht") und leitete daraus ein Risiko für den
+Golfball ab. Das war falsch: Es war nie Metall im Spiel. Die Erklärung wird
+zurückgezogen, das abgeleitete Risiko ebenso.
+
+**Warum der Arm dennoch unsichtbar blieb, ist offen.** Naheliegendste Ursache
+ist Geometrie, nicht Empfindlichkeit: zu wenig Bewegung **in Strahlrichtung**
+(Doppler misst nur die radiale Komponente) oder das Ziel lag außerhalb der
+Antennenkeule, die beim CDM324 relativ eng ist.
+
+**Konsequenz.** Der Golfball bleibt zu prüfen — aber als normaler nächster
+Schritt, nicht als Machbarkeitsfrage. Er ist klein, dafür sehr schnell, was ihn
+weit von jedem Clutter im unteren Spektrum wegrückt.

@@ -1648,7 +1648,7 @@ Handbewegung macht keinen Knall. Erst der Weg über `rec` (am Trigger vorbei)
 und der Vergleich gegen eine echte Ruhemessung haben die Frage entschieden.
 Ein Bewegungs-Dump ohne Gegenprobe hätte den Störer als Erfolg ausgewiesen.
 
-## ADR-66 — Funktionsnachweis: Bewegung erscheint als Frequenz
+## ADR-66 — ZURÜCKGEZOGEN (siehe ADR-68): angeblicher Funktionsnachweis
 
 **Ergebnis.** Nach der Neuverdrahtung der Analogseite reagiert das Spektrum
 erstmals auf eine Handbewegung, und zwar **schmalbandig**:
@@ -1693,7 +1693,7 @@ keine Fußnote.**
 - Die ESP32-interne Linie bei 15 874 Hz (98,6 m/s) bleibt bestehen. Außerhalb
   des Nutzbereichs, daher vorerst zurückgestellt.
 
-### Nachtrag zu ADR-66 — echter Doppler auf 1 m
+### Nachtrag zu ADR-66 — ZURÜCKGEZOGEN (siehe ADR-68)
 
 Drei weitere Messungen haben den Nachweis präzisiert und eine Erwartung
 korrigiert.
@@ -1802,3 +1802,59 @@ zu scharfes Kriterium verwirft langsame, wenig gebremste Ziele — deshalb muss
 (ADR-65) ist zwar in `config.h`, aber seither wurde nicht neu geflasht. Reine
 Etikettierung, ohne Einfluss auf die Messung — vor der nächsten Aufzeichnungs-
 reihe aber zu flashen, sonst sind die Mitschnitte wieder falsch beschriftet.
+
+## ADR-68 — ADR-66 wird zurückgezogen: die Nachweisschwelle war nie bestimmt
+
+**Anlass.** Ein `rec`-Dump wurde als Rollversuch mit einem Golfball ausgewertet
+und lieferte einen scheinbar perfekten Treffer: Vorhersage 161 Hz (1 m/s),
+gemessen 156,2 Hz in 5 von 7 Frames, dazu eine Linie mit Faktor 24,8 gegen die
+Ruhereferenz. **Zum Zeitpunkt der Aufnahme hatte noch niemand gerollt.**
+
+**Prüfung.** Vier Aufnahmen ohne jedes Ziel gegeneinander, Band 80–400 Hz:
+
+| A | B | max Bin-Faktor | Bandfaktor |
+|---|---|---|---|
+| ruhe1 | ruhe2 | **165,0×** | **5,43×** |
+| nachbrand | ball-roll | 24,8× | 1,29× |
+| ruhe1 | nachbrand | 19,1× | 1,16× |
+
+1 % aller Bins liegen über 13×. Der „Treffer" mit 24,8× ist exakt der Maximalwert,
+den zwei Ruhemessungen ohnehin auseinanderliegen.
+
+Auch die zeitliche Stabilität — bis dahin das stärkste Argument — hält nicht:
+
+```
+Peak je Frame, 80–400 Hz, OHNE Ziel:
+ruhe1             117 156 117 156 156 117 156   → 156,2 Hz in 4/7
+ball-roll (Ruhe)  156 312 156 117 156 156 156   → 156,2 Hz in 5/7
+
+Peak je Frame, 200–400 Hz:
+PAPPE             312 234 352 234 234 273 234   → 234,4 Hz in 4/7
+ruhe1             312 273 273 273 234 234 234   → 273,4 Hz in 3/7
+```
+
+Ein wiederkehrender Peak über mehrere Frames ist eine **Eigenschaft des
+Ruhespektrums**, kein Zielnachweis.
+
+**Entscheidung.** ADR-66 und sein Nachtrag werden zurückgezogen. Weder der
+58,6-Hz-Ausschlag (Hand, 30 cm) noch der 249-Hz-Peak (Pappe, 1 m) sind belegt;
+beide liegen innerhalb der Streuung zwischen zwei Ruhemessungen. Es gibt
+derzeit **keinen** validierten Doppler-Nachweis.
+
+**Was gültig bleibt,** weil die Effekte Größenordnungen über der Streuung liegen:
+ADR-64 (Dump-Verlust, direkt abgezählt), ADR-65 (Selbstschwingung: Std 21,0 →
+39,5 → 5,5 bei definierten Eingriffen) und ADR-67 Befund 2 (sechs Auswertungen
+mit 47,0–47,4 m/s bei `slope ≈ 0`/`fit = 1,00` — diese Enge erzeugt Rauschen nicht).
+
+**Konsequenz für alle künftigen Versuche.**
+
+1. **Referenz unmittelbar davor und danach** aufnehmen (A-B-A), nicht gegen einen
+   Dump von vor einer halben Stunde vergleichen.
+2. **Nachweisschwelle aus mehreren Ruhemessungen ableiten**, statt sie zu
+   schätzen. Aus den obigen Daten: Bandfaktoren unter ~5,5× sind bedeutungslos.
+3. **Zielgeschwindigkeit in ein leeres Spektralgebiet legen.** Im Band bis 400 Hz
+   ist zu viel Clutter; ein schnelles Ziel (mehrere m/s) ist leichter
+   nachzuweisen als ein langsames — entgegen der bisherigen Versuchsanlage.
+4. **Blindprobe.** Mindestens eine Messung ohne Ziel, von der der Auswertende
+   nicht weiß, dass sie leer ist. Genau daran ist der Fehler heute aufgefallen —
+   allerdings durch Zufall, nicht durch Absicht.

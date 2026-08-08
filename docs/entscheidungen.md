@@ -1599,3 +1599,51 @@ vorher sah verschränkte Ausgabe genauso aus wie ein abgerissenes USB-Kabel.
 folgenden Spektralanalysen auf 75 % der Daten gelaufen, ohne dass man es der
 Ausgabe angesehen hätte. Die Prüfung bleibt scharf; Toleranz gegenüber
 Fremdzeilen darf nie zu Toleranz gegenüber fehlenden Samples werden.
+
+## ADR-65 — Der Verstärkeraufbau schwingt; das Radar ist unverdächtig
+
+**Kontext.** Nach dem Bring-up lieferte die Kette zwar Ergebnisse (`shot`-Events
+mit Smash-Faktor), aber mit unplausiblen Werten (16–24 m/s für eine Hand) und
+niedriger `confidence` (~0,10). Das Spektrum wurde durchgehend von einer
+Grundwelle mit sauberen 2./3. Harmonischen beherrscht, deren Frequenz über die
+Messreihe monoton wanderte: **1431 → 5884 → 6401 → 6973 Hz**.
+
+**Messreihe.** Vier `rec`-Dumps, jeweils 8192 Samples, `torn=0`:
+
+| Zustand | Std-Abw | 5–7 kHz | Befund |
+|---|---|---|---|
+| Ruhe | 21,0 | 44 430 | Grundwelle + Harmonische |
+| Ruhe (Wiederholung) | 20,2 | 42 329 | Peak gewandert, ohne Bewegung |
+| Handbewegung ~30 cm | 18,1 | 39 773 | 100–300 Hz bei 0,9× — **kein Echo** |
+| Radar-VCC ab | **39,5** | 43 613 | Rauschen fast doppelt so groß |
+| GPIO1 auf GND | **5,5** | 4 228 (9,5 %) | Leiter verschwunden |
+
+**Schlussfolgerungen.**
+
+1. *Das Radar ist nicht die Quelle.* Trennt man seine Versorgung, wird das
+   Rauschen **größer** statt kleiner (Std 21,0 → 39,5). Eine Signalquelle, deren
+   Abschaltung das Signal verstärkt, ist nicht die Quelle.
+2. *Die AGC des MAX9814 ist der Motor.* Ohne Eingangssignal dreht sie auf
+   Maximum und verstärkt das Eigenrauschen — genau das zeigt Zeile 4.
+3. *Der ESP32 ist sauber.* Bei kurzgeschlossenem Eingang bleibt Std 5,5 und
+   ein Zehntel der Störbandenergie. Die Schwingung entsteht **außerhalb**.
+4. *Es ist eine Selbstschwingung.* Grundwelle mit exakten Harmonischen, deren
+   Frequenz thermisch driftet, ist das Signaturbild einer Rückkopplung über die
+   Versorgung — nicht das eines Doppler-Echos, das eine ZUSÄTZLICHE Linie
+   erzeugen würde statt eine vorhandene zu verschieben.
+
+**Konsequenz für die Fehlersuche.** Der Gain scheidet als Hebel aus: Der
+GAIN-Pin liegt bereits auf VDD = **40 dB**, der niedrigsten Stufe (die Pin-Logik
+ist unintuitiv — VDD ist das Minimum, offen wären 60 dB). `LM_GAIN_DB` stand
+auf 50 und wurde korrigiert; der Wert wandert ins `shot`-JSON, alle bisherigen
+Mitschnitte waren also falsch etikettiert.
+
+Offen bleibt der Aufbau: Abblockkondensator (100 nF Keramik unmittelbar am
+Chip — ein Elko ist im kHz-Bereich zu träge), Trennung von Ein- und
+Ausgangsleitung, kürzere Strecke vom Radar-IF zum Verstärkereingang.
+
+**Methodischer Merksatz.** Der Handbewegungstest aus ADR-63 konnte nie
+funktionieren: Die Auswertung wird vom **Mikrofon** ausgelöst, und eine
+Handbewegung macht keinen Knall. Erst der Weg über `rec` (am Trigger vorbei)
+und der Vergleich gegen eine echte Ruhemessung haben die Frage entschieden.
+Ein Bewegungs-Dump ohne Gegenprobe hätte den Störer als Erfolg ausgewiesen.

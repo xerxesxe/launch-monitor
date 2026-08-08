@@ -119,7 +119,12 @@
 /* ======================================================================
  * 4. Verstärker (nur Doku — Gain ist hardwareseitig gejumpert)
  * ====================================================================== */
-#define LM_GAIN_DB                  50      /* TUNING: 40/50/60 wählbar */
+/* Am Gerät gemessen: GAIN-Pin des MAX9814 liegt auf VDD = 40 dB.
+ * Die Pin-Logik ist unintuitiv — VDD ist die NIEDRIGSTE Stufe:
+ *   GAIN an VDD = 40 dB · GAIN an GND = 50 dB · GAIN offen = 60 dB
+ * Der Wert wandert unverändert ins shot-JSON; stand er falsch, wären alle
+ * Mitschnitte mit einer falschen Verstärkung etikettiert gewesen. */
+#define LM_GAIN_DB                  40      /* TUNING: 40/50/60 gejumpert */
 
 /* ======================================================================
  * 5. Ausgabe / Konnektivität

@@ -7,7 +7,7 @@ ist, und welche Entscheidungen schon gefallen sind.
 Reihenfolge zum Einlesen:
 1. **dieses Dokument** — Stand und offene Aufgaben
 2. [`hardware-aufbau.md`](hardware-aufbau.md) — der Aufbau am Gerät, **ist jetzt dran**
-3. [`entscheidungen.md`](entscheidungen.md) — 62 ADRs mit Messungen, das „Warum"
+3. [`entscheidungen.md`](entscheidungen.md) — 63 ADRs mit Messungen, das „Warum"
 4. [`bedienung.md`](bedienung.md) — Flashen, Konsole, Ausgabeformat
 5. [`uebergabe.md`](uebergabe.md) — die *ursprüngliche* Beschreibung, historisch
 
@@ -28,7 +28,8 @@ Reihenfolge zum Einlesen:
 | 4e. Bring-up-Werkzeuge: rec/replay, `set`, Diagnose, Docker-Build, CI | ✅ ADR-57…60 |
 | **5a. Block A am Gerät: Mock-Schuss → JSON** | ✅ **28.07. bestanden (ADR-61)** |
 | **5b. Block B: Mikrofon, Klatsch-Test** | ✅ **29.07. bestanden — 15/15 (ADR-62)** |
-| 5c. Block C/D: 5-V-Filter, Radar | ⏭️ **als Nächstes** — Teile sind da |
+| 5c. Block C/D: Radar + Verstärker verdrahtet | ✅ **29.07. — ADC misst 1,39 V ± 31 mV (ADR-63)** |
+| 5d. Handbewegungstest: Bewegung → Frequenz | ⏭️ **als Nächstes** |
 | 6. MQTT + HA-Discovery | offen |
 | 7. BLE-Skelett | offen |
 | 8. Doku: Tuning-Guide, Spektrogramm-Dump | offen |

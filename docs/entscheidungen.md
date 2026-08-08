@@ -1475,6 +1475,72 @@ offener ADC-Pin fängt normalerweise Störungen ein; 15 Auswertungen ergaben
 ADR-7b, der genau gegen diesen Fall eingebaut wurde — hier erstmals an echter
 Hardware bestätigt, und zwar unter ungünstigeren Bedingungen als im Betrieb.
 
+## ADR-63 — Block C/D verdrahtet: das Datenblatt korrigiert drei Angaben (29.07.2026)
+
+Radar und Verstärker sind aufgebaut. Auf dem Weg dahin hat das
+**Original-Datenblatt** (InnoSenT IPM-165, das CDM324 ist ein Klon davon)
+drei Angaben widerlegt — zwei davon in `hardware-aufbau.md`, eine in der
+Händler-Produktbeschreibung.
+
+### Die drei Korrekturen
+
+| Punkt | vorher angenommen | **laut Datenblatt** |
+|---|---|---|
+| Pinbelegung | „V+, GND, IF" (IF am Rand) | **Pin 1 VCC · Pin 2 IF1 · Pin 3 GND** — das Signal liegt in der **Mitte** |
+| Versorgung | 5,5 V (Händlerangabe) | **4,75 / 5,00 / 5,25 V** (min/typ/max) — 5,5 V läge **über dem Maximum** |
+| MAX9814-Gain | 60 dB (meine Empfehlung im Chat) | **40 dB** — das IF-Rauschen allein liegt bei 116 mV, Nutzsignale bei 563–1819 mVpp |
+
+Die Gain-Empfehlung war der gefährlichste Irrtum: Ich hatte µV-Signale
+angenommen und deshalb die höchste Stufe empfohlen. Tatsächlich ist das
+IF-Signal drei Größenordnungen stärker — mit 60 dB wäre alles gesättigt
+gewesen, und die Diagnose hätte auf `harmonic`-Rejects gezeigt, ohne dass die
+Ursache offensichtlich gewesen wäre.
+
+**Lehre:** Bei Klon-Modulen immer das Datenblatt des Originals ziehen. Die
+Händlerbeschreibung nannte 5,5 V — wer danach baut, betreibt das Modul über
+seiner Maximalspannung.
+
+### Filter ohne Serienwiderstand
+
+Der geplante RC-Filter (4,7 Ω) hätte bei 40 mA Radarstrom 0,19 V geschluckt;
+zusammen mit realem USB-VBUS (4,85–5,05 V) wäre das Modul unter seine
+Mindestspannung von 4,75 V gefallen. 1 Ω wäre richtig gewesen, war aber nicht
+vorhanden (kleinster Wert im Sortiment: 22 Ω → 0,88 V Abfall, unbrauchbar).
+
+**Entscheidung: Widerstand weglassen, nur 330 µF Puffer.** Ein unterversorgtes
+Radar ist ein sicherer Fehler, fehlende Filterung nur ein möglicher. Die
+Zuleitungen haben ohnehin einige Zehntel Ohm, mit denen der Elko
+zusammenarbeitet. Nachrüstbar in zwei Minuten, falls das Spektrum Störlinien
+zeigt.
+
+### Verifikation ohne Multimeter: der ADC misst sich selbst
+
+Statt den MAX9814-Arbeitspunkt am Multimeter zu prüfen, liefert `rec` die
+ADC-Rohwerte — und damit dieselbe Aussage, nur genauer:
+
+```
+Mittelwert 1725 (= 1,39 V) · Std-Abw 38 Codes (= 31 mV) · Min/Max 1413/1975
+```
+
+**Arbeitspunkt mittig, weit von 0/4095, und es rauscht.** Ein toter oder
+falsch verdrahteter Verstärker läge auf einer flachen Linie; die 31 mV
+Rauschen belegen, dass verstärktes Signal ankommt. Die Abweichung von den
+erwarteten 1,25 V (=1551) geht auf die bekannte ADC-Nichtlinearität bei 12 dB
+Dämpfung zurück — unkritisch, weil die Firmware mit dem gemessenen
+Fenster-Mittelwert arbeitet statt mit festem Offset (ADR-32).
+
+Das ist ein Nebennutzen des `rec`-Werkzeugs (ADR-57), der bei seinem Bau nicht
+geplant war: **Es ersetzt beim Bring-up das Multimeter für alles, was am
+ADC-Pin hängt.**
+
+### Offen: der Funktionsnachweis der Radarkette
+
+Verdrahtet und lebendig ist die Kette Radar → Verstärker → ADC. **Nicht
+nachgewiesen ist, dass eine Bewegung als Frequenz erscheint** — dafür fehlt
+der Handbewegungstest (Hand ~30 cm vor der Antennenfläche, Geschwindigkeitswerte
+im JSON erwartet). Danach steht die Kalibrierung von `TRIGGER_LATENCY_MS` und
+des Gains an, per `rec` + `lm_replay`.
+
 ## Offene Punkte nach Schritt 4
 
 Zusätzlich zu den Punkten oben:

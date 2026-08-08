@@ -43,12 +43,12 @@ ADC-Bits ohne Workaround) — auf dem S3 gibt es kein Gegenstück, das uns triff
 | Teil | Zweck | Anmerkung |
 |---|---|---|
 | Waveshare ESP32-S3-Zero | Rechner | 4 MB Flash, 512 KB SRAM, 2 MB PSRAM (ungenutzt) |
-| CDM324 | Doppler-Radar 24,125 GHz | braucht **5 V**, ~30–40 mA |
+| CDM324 | Doppler-Radar 24,125 GHz | **4,75–5,25 V**, ~30–40 mA · Pinbelegung `VCC · IF · GND` (Signal in der MITTE!) |
 | MAX9814-Modul | Verstärker für das Radar-IF | Mikrofonkapsel muss **ab** |
 | INMP441 (I2S-MEMS) | Impact-Trigger („hört" den Schlag) | 3,3 V |
 | 100 nF Kondensator | koppelt Radar-IF in den MAX9814 | Keramik, ungepolt |
-| 4,7 Ω oder 10 Ω | RC-Filter für die 5-V-Schiene | ¼ W, siehe Hinweis unten |
-| 470 µF Elko | RC-Filter, Puffer | ≥ 10 V, **Polarität!** |
+| 1 Ω *(optional)* | Filter für die 5-V-Schiene | ¼ W — **ab 10 Ω schädlich**, siehe unten |
+| 220–470 µF Elko | Puffer der 5-V-Schiene | ≥ 10 V, **Polarität!** |
 | 1 kΩ *(optional)* | Serienschutz vor dem ADC-Pin | siehe Block D |
 | Stiftleisten 2,54 mm | 2 × 9, falls nicht bestückt | |
 | Steckbrett + Jumper | erster Aufbau | |
@@ -117,14 +117,26 @@ Powerbank) — du brauchst die Konsole ohnehin.
 
 Waveshare gibt für externe Einspeisung 3,7–6 V an und **mindestens 500 mA**.
 
-**2. Der RC-Filter kostet Spannung.** Der Filter hält Schaltrauschen der
-USB-Versorgung aus dem Analogpfad; ohne ihn siehst du später Störlinien im
-Spektrum. Aber: Bei 10 Ω und 40 mA Radarstrom fallen **0,4 V** ab — aus 5,0 V
-werden 4,6 V, und das CDM324 will typischerweise 4,75–5,25 V.
+**2. Der Serienwiderstand kostet Spannung — meist zu viel.** Ein RC-Filter hielte
+Schaltrauschen der USB-Versorgung aus dem Analogpfad. Aber das Datenblatt
+(InnoSenT IPM-165) nennt **4,75 / 5,00 / 5,25 V** als min/typ/max, und der
+Spielraum nach unten ist winzig:
 
-Deshalb: **4,7 Ω statt 10 Ω**, und danach messen. Bei 40 mA sind das nur 0,19 V
-Abfall. Steht am Radar weniger als 4,75 V, den Widerstand überbrücken und den
-Elko allein filtern lassen.
+| Widerstand | Abfall bei 40 mA | Urteil |
+|---|---|---|
+| 1 Ω | 0,04 V | ideal |
+| 2,2 Ω | 0,09 V | gut |
+| 4,7 Ω | 0,19 V | grenzwertig — bei schwachem VBUS zu wenig |
+| ab 10 Ω | ≥ 0,4 V | ❌ Radar fällt unter seine Mindestspannung |
+
+Realer USB-VBUS liegt oft nur bei 4,85–5,05 V. **Hast du keinen Widerstand
+≤ 2,2 Ω: lass ihn ganz weg** und nimm nur den Elko (so aufgebaut, ADR-63). Ein
+unterversorgtes Radar ist ein sicherer Fehler, fehlende Filterung nur ein
+möglicher — und der Elko arbeitet ohnehin gegen die Zehntel Ohm der Zuleitungen.
+
+⚠️ **Die Händler-Produktbeschreibung nannte „Betriebsspannung typ 5,5 V". Das
+ist falsch und läge über dem Maximum des Originals.** Bei Klon-Modulen immer
+das Datenblatt des OEM ziehen.
 
 ---
 
@@ -149,13 +161,18 @@ ein Foto vor dem Ablöten spart später Rätselraten.
    Pad oder einen Jumper (GAIN-Pin: offen = 60 dB, GND = 50 dB, VDD = 40 dB —
    im Datenblatt deines Moduls prüfen).
 
-   **Fang mit dem NIEDRIGSTEN Gain an (40 dB).** Begründung: Der MAX9814
-   liefert bis ~2 Vpp auf 1,25 V Arbeitspunkt, also Spitzen bei 2,25 V. Der
-   S3-ADC ist bei 12 dB Dämpfung bis ~3,1 V nutzbar, komprimiert aber schon ab
-   ~2,5 V. Kompression erzeugt Harmonische, und die Firmware verwirft solche
-   Messungen als `harmonic`. Zu wenig Gain ist leicht zu erkennen
-   (`no_ball_peak`) und leicht zu erhöhen. **Zu viel Gain sieht wie ein
-   funktionierender Aufbau aus, der falsch messt.**
+   **40 dB (GAIN an VDD) — belegt, nicht bloß vorsichtig.** Das IPM-165-Datenblatt
+   nennt für den IF-Ausgang **116 mV Rauschpegel** und Nutzsignale von
+   **563–1819 mVpp**. Das Signal ist also drei Größenordnungen stärker als ein
+   Mikrofonsignal, für das der MAX9814 gebaut ist. Mit 60 dB (×1000) wäre alles
+   hoffnungslos gesättigt.
+
+   Dazu die Aussteuerungsgrenze: Der MAX9814 liefert bis ~2 Vpp auf 1,25 V
+   Arbeitspunkt, also Spitzen bei 2,25 V. Der S3-ADC ist bei 12 dB Dämpfung bis
+   ~3,1 V nutzbar, komprimiert aber schon ab ~2,5 V — und Kompression erzeugt
+   Harmonische, die die Firmware als `harmonic` verwirft. Zu wenig Gain ist
+   leicht zu erkennen (`no_ball_peak`) und leicht zu erhöhen. **Zu viel Gain
+   sieht wie ein funktionierender Aufbau aus, der falsch misst.**
 
 ---
 

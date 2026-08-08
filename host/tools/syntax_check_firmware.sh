@@ -89,6 +89,15 @@ int esp_log_printf(const char *fmt, ...);
 #define ESP_LOGI(tag, fmt, ...) esp_log_printf("I %s " fmt "\n", tag, ##__VA_ARGS__)
 #define ESP_LOGW(tag, fmt, ...) esp_log_printf("W %s " fmt "\n", tag, ##__VA_ARGS__)
 #define ESP_LOGE(tag, fmt, ...) esp_log_printf("E %s " fmt "\n", tag, ##__VA_ARGS__)
+typedef enum {
+    ESP_LOG_NONE, ESP_LOG_ERROR, ESP_LOG_WARN,
+    ESP_LOG_INFO, ESP_LOG_DEBUG, ESP_LOG_VERBOSE
+} esp_log_level_t;
+void esp_log_level_set(const char *tag, esp_log_level_t level);
+/* Kommt sonst aus sdkconfig.h, die es hier nicht gibt. */
+#ifndef CONFIG_LOG_DEFAULT_LEVEL
+#define CONFIG_LOG_DEFAULT_LEVEL 3
+#endif
 #endif
 EOF
 

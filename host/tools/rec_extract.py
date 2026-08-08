@@ -37,12 +37,18 @@ def parse_header(line: str) -> dict:
 def extract(text: str):
     """Alle vollständigen Dumps als Liste von (meta, samples)."""
     dumps = []
+    # Marker freistellen: Sie kleben regelmäßig hinter einer fremden Ausgabe
+    # ("…club_speed_ms"#rec v1 fs=…"), weil die Zeile davor beim Senden
+    # abgeschnitten wurde. Ohne Umbruch findet die Suche unten den Header
+    # nicht und meldet "kein Dump gefunden" — obwohl er vollständig da ist.
+    text = re.sub(r"(?<!\n)(#rec(?: v|data|end))", r"\n\1", text)
     lines = text.splitlines()
     i = 0
     while i < len(lines):
         if lines[i].startswith("#rec ") or lines[i].startswith("#rec\t"):
             meta = parse_header(lines[i])
             samples = []
+            skipped = []
             j = i + 1
             end_n = None
             while j < len(lines):
@@ -59,6 +65,8 @@ def extract(text: str):
                 toks = ln.split()
                 if all(re.fullmatch(r"[0-9a-fA-F]{1,4}", t) for t in toks):
                     samples.extend(int(t, 16) for t in toks)
+                else:
+                    skipped.append(ln)
                 j += 1
             expect = meta.get("n")
             if end_n is not None and expect is not None \
@@ -68,6 +76,15 @@ def extract(text: str):
                 print(f"# WARNUNG: unvollständiger Dump übersprungen "
                       f"(erwartet n={expect}, Endmarke n={end_n}, "
                       f"gelesen {len(samples)})", file=sys.stderr)
+                # Ohne diesen Auszug sieht man der Zahl nicht an, WARUM Daten
+                # fehlen. Verschränkte Ausgaben (ESP_LOG mitten in einer
+                # Datenzeile) kosten je 32 Samples und sahen früher genauso
+                # aus wie ein abgerissenes USB-Kabel — siehe ADR-64.
+                for ln in skipped[:3]:
+                    print(f"#   verworfene Zeile: {ln[:90]}", file=sys.stderr)
+                if len(skipped) > 3:
+                    print(f"#   … und {len(skipped) - 3} weitere",
+                          file=sys.stderr)
             i = j + 1
         else:
             i += 1

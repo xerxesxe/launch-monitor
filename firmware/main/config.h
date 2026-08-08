@@ -132,6 +132,11 @@
  * Reihe, auf dem Board mit TX/RX bedruckt. */
 #define LM_UART_BAUD                115200
 
+/* Pause nach jeder Dump-Zeile (32 Samples = 128 Byte) bei `rec`. Ohne sie
+ * verwirft der FIFO des USB-Serial/JTAG stillschweigend — siehe ADR-64.
+ * 5 ms ≈ 25 KB/s, ein voller Dump (8192 Samples) braucht damit ~1,3 s. */
+#define LM_REC_LINE_DELAY_MS        5
+
 #define LM_MQTT_TOPIC_SHOT          "launchmonitor/shot"
 #define LM_MQTT_TOPIC_STATUS        "launchmonitor/status"   /* LWT */
 #define LM_MQTT_DISCOVERY_PREFIX    "homeassistant"

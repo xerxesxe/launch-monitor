@@ -51,6 +51,14 @@ static void cmd_rec(void)
         fflush(stdout);
         return;
     }
+    /* Logging der ANDEREN Tasks stummschalten (ADR-64): Konsole und Events
+     * teilen sich diese Task und können sich nicht ins Wort fallen, ESP_LOG
+     * aus dsp/trigger aber schon — und zwar MITTEN in eine Datenzeile. Deren
+     * 32 Samples sind dann verloren, nicht bloß schlecht formatiert. Bei
+     * Dump-Dauern im Millisekundenbereich fiel das nie auf; mit der Drossel
+     * (~1,3 s) trifft es fast jeden Dump. */
+    esp_log_level_set("*", ESP_LOG_NONE);
+
     /* Headerzeile fuer host/tools/rec_extract.py — Format dort dokumentiert. */
     printf("#rec v1 fs=%d bits=%d n=%u first=%u torn=%u\n",
            LM_ADC_SAMPLE_RATE_HZ, LM_ADC_BITS,
@@ -60,12 +68,23 @@ static void cmd_rec(void)
     for (size_t i = 0; i < meta.n; ++i) {
         printf("%03x%c", (unsigned)s_rec[i],
                ((i & 31u) == 31u || i + 1 == meta.n) ? '\n' : ' ');
-        /* Alle 1024 Samples den Puffer leeren, damit der USB-Treiber nicht
-         * blockweise verwirft, wenn der Host langsam liest. */
-        if ((i & 1023u) == 1023u) fflush(stdout);
+        /* Am Zeilenende (32 Samples = 128 Byte) absenden und den Sendeweg
+         * atmen lassen. fflush allein genügt NICHT: Der FIFO des
+         * USB-Serial/JTAG fasst 64 Byte, und ohne installierten Treiber
+         * VERWIRFT der Polling-Pfad, sobald er voll ist — er blockiert nicht.
+         * Am Stück gesendet gingen so ~25 % des Dumps verloren, während die
+         * Firmware weiter meldete, alles gesendet zu haben (ADR-64).
+         * Den Treiber zu installieren würde das Schreiben blockierend machen
+         * und das Gerät ohne lauschenden PC ausbremsen — deshalb drosseln wir
+         * hier statt dort. 5 ms/Zeile ≈ 25 KB/s, der Dump braucht ~1,3 s. */
+        if ((i & 31u) == 31u) {
+            fflush(stdout);
+            vTaskDelay(pdMS_TO_TICKS(LM_REC_LINE_DELAY_MS));
+        }
     }
     printf("#recend n=%u\n", (unsigned)meta.n);
     fflush(stdout);
+    esp_log_level_set("*", (esp_log_level_t)CONFIG_LOG_DEFAULT_LEVEL);
 }
 
 /* Für die Anzeige in `cfg`/`set`: die zuletzt per Konsole gesetzten Werte.

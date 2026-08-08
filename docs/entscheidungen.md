@@ -1557,3 +1557,45 @@ Zusätzlich zu den Punkten oben:
 9. **`dump` (Spektrogramm-CSV) fehlt noch.** Der Analyzer behält das
    Spektrogramm nicht über den Aufruf hinaus. Kommt mit Schritt 8, weil es zum
    Tuning-Guide gehört.
+
+## ADR-64 — `rec` verlor stillschweigend ein Viertel des Dumps
+
+**Kontext.** Beim ersten Bring-up-Einsatz kamen von 8192 Samples nur 5936 bzw.
+6096 an — bei 25 s wie bei 60 s Lauschfenster nahezu gleich viel. Es war also
+keine Zeitgrenze, sondern eine Datengrenze bei ~25 KB. Die Firmware meldete
+dabei unverändert `#recend n=8192`, hielt den Dump also für vollständig.
+
+**Ursache.** Die Konsole läuft über USB-Serial/JTAG **ohne installierten
+Treiber**. Dessen FIFO fasst 64 Byte; ist er voll, wartet der Polling-Pfad kurz
+und **verwirft dann** — er blockiert nicht. Der vorhandene `fflush` alle 1024
+Samples half nicht: Er erzwingt das Absenden, schafft aber keinen Platz. Dass
+dieser Kanal verwirft, war im Code an anderer Stelle sogar dokumentiert
+(`LAST_RESULTS` existiert genau deswegen); der Schluss auf den Dump-Pfad war
+nur nie gezogen worden.
+
+**Entscheidung.** Drosseln statt Treiber installieren: nach jeder Dump-Zeile
+(32 Samples = 128 Byte) `fflush` plus `vTaskDelay(LM_REC_LINE_DELAY_MS)`,
+5 ms ≈ 25 KB/s, voller Dump ~1,3 s.
+
+Den Treiber zu installieren wäre die Lehrbuchlösung, macht das Schreiben aber
+**blockierend**: Am Abschlagplatz hängt kein PC am Board, und dann würde die
+Ausgabe-Task an einem vollen FIFO stehenbleiben. Die Drossel kostet dagegen nur
+im `rec`-Pfad Zeit und lässt den Normalbetrieb unberührt.
+
+**Folgeproblem.** Mit 1,3 s Dumpdauer schoben sich `ESP_LOG`-Ausgaben aus
+dsp/trigger **mitten in Datenzeilen** — je 32 Samples unrettbar. Konsole und
+Events teilen sich eine Task und stören sich nicht, die Logs anderer Tasks
+schon. Darum wird das Logging für die Dauer des Dumps auf `ESP_LOG_NONE`
+gesetzt und danach auf `CONFIG_LOG_DEFAULT_LEVEL` zurückgestellt.
+
+**Host-Seite.** `rec_extract.py` stellt die Marker `#rec`/`#recdata`/`#recend`
+per Regex frei, bevor es sucht: Sie kleben regelmäßig hinter einer
+abgeschnittenen Fremdausgabe (`…"club_speed_ms"#rec v1 fs=…`), und ohne
+Umbruch meldete das Werkzeug „kein Dump gefunden", obwohl der Dump vollständig
+vorlag. Zusätzlich nennt die Warnung jetzt die ersten verworfenen Zeilen —
+vorher sah verschränkte Ausgabe genauso aus wie ein abgerissenes USB-Kabel.
+
+**Konsequenz.** Ohne die Vollständigkeitsprüfung im Extraktor wären alle
+folgenden Spektralanalysen auf 75 % der Daten gelaufen, ohne dass man es der
+Ausgabe angesehen hätte. Die Prüfung bleibt scharf; Toleranz gegenüber
+Fremdzeilen darf nie zu Toleranz gegenüber fehlenden Samples werden.

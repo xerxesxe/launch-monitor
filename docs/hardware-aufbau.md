@@ -347,3 +347,115 @@ verworfen: **kein ADC vorhanden.** Für Phase 3 (Kamera) bleibt er interessant �
 
 Nicht auslassen: Die IDF-Version muss **≥ 5.2** sein — `ADC_ATTEN_DB_12`
 existiert davor nicht und heißt dort `ADC_ATTEN_DB_11`.
+
+---
+
+## Block E — Verstärker mit fester Verstärkung (MCP602)
+
+Ersetzt den MAX9814. Grund siehe ADR-65/ADR-68: Dessen AGC regelt die
+Verstärkung fortlaufend nach, damit verschiebt sich der Arbeitspunkt zwischen
+zwei Messungen und das Grundrauschen wird mitmoduliert. Ohne feste Verstärkung
+ist keine Ruhereferenz vergleichbar — und ohne vergleichbare Referenz ist kein
+Ziel nachweisbar.
+
+### Stückliste
+
+| Menge | Teil | Reichelt |
+|---|---|---|
+| 1 | MCP602 (Dual-OpAmp, DIP-8) | `MCP 602-I/P` |
+| 1 | IC-Sockel 8-polig | `GS 8` |
+| 2 | 1 kΩ | Sortiment |
+| 3 | 100 kΩ | Sortiment |
+| 2 | 1,5 µF Folie | `MKS2-63 1,5µ` |
+| 2 | 100 pF NP0 | Keramik-Set |
+| 2 | 100 nF | Keramik-Set |
+| 1 | 10 µF Elko | vorhanden |
+
+### Pinbelegung MCP602 (Standard-Dual-OpAmp)
+
+```
+        ┌──∪──┐
+OUT A ─┤1   8├─ VDD  (3,3 V)
+IN− A ─┤2   7├─ OUT B
+IN+ A ─┤3   6├─ IN− B
+VSS   ─┤4   5├─ IN+ B
+        └─────┘
+```
+
+### Schaltung
+
+```
+Versorgung:
+  3,3 V ──┬── Pin 8      100 nF direkt zwischen Pin 8 und Pin 4,
+          │              kurze Beine, unmittelbar am IC
+  GND ────┴── Pin 4
+
+Referenz VREF = 1,65 V:
+  3,3 V ──[100 kΩ]──┬──[100 kΩ]── GND
+                    │
+                  VREF ──┬── 10 µF ── GND   (Plus an VREF)
+                         └── 100 nF ── GND
+
+Stufe A (Verstärkung 100):
+                 ┌──[100 kΩ]──┬──[100 pF]──┐
+                 │            │            │
+  Radar IF ─[1,5 µF]──[1 kΩ]──┴─ Pin 2     │
+                                            │
+              VREF ── Pin 3                 │
+                                  Pin 1 ────┘──→ Stufe B
+
+Stufe B (identisch):
+                 ┌──[100 kΩ]──┬──[100 pF]──┐
+                 │            │            │
+  Pin 1 ───[1,5 µF]──[1 kΩ]───┴─ Pin 6     │
+                                            │
+              VREF ── Pin 5                 │
+                                  Pin 7 ────┴──[1 kΩ]── GPIO1
+```
+
+### Was die Werte bewirken
+
+| Bauteil | Wirkung |
+|---|---|
+| 100 kΩ / 1 kΩ | 100-fach je Stufe, zusammen **80 dB** |
+| 1,5 µF / 1 kΩ | Hochpass **106 Hz** — schneidet den Clutter weg, an dem ADR-68 scheiterte |
+| 100 pF / 100 kΩ | Tiefpass **16 kHz** — verhindert Aliasing unterhalb Nyquist (20 kHz) |
+| 1 kΩ am Ausgang | Serienschutz vor dem ADC-Pin |
+| VDD = 3,3 V | Ausgang kann prinzipiell nie über 3,3 V steigen |
+
+Bei Übersteuerung: 100 kΩ der **zweiten** Stufe gegen 10 kΩ tauschen (dann
+60 dB gesamt). Erst hochdrehen, wenn 60 dB zu wenig sind.
+
+### Aufbaureihenfolge — nach jedem Schritt messen
+
+Nicht alles auf einmal stecken. Gestern hat ein einzelner falsch gesteckter
+Draht ein Modul zerstört; ein unerklärter Messwert ist ein **Abbruchgrund**,
+keine Fußnote (ADR-66).
+
+1. **Nur IC + Versorgung + Abblockung + Referenzteiler.**
+   Messen: VREF gegen GND → **1,60–1,70 V**. Abweichung → Teiler prüfen.
+   Messen: Pin 8 gegen Pin 4 → **3,3 V**.
+
+2. **Stufe A ergänzen**, Eingang noch offen lassen.
+   Messen: Pin 1 gegen GND → **~1,65 V** (Ruhepegel).
+   0 V oder 3,3 V → IC verkehrt herum, Pin 3 nicht an VREF, oder IC defekt.
+
+3. **Stufe B ergänzen.**
+   Messen: Pin 7 gegen GND → **~1,65 V**.
+
+4. **GPIO1 anschließen**, Radar noch getrennt.
+   `rec` → Mittelwert ~2050 (1,65 V), Std klein. Das ist die Ruhereferenz.
+
+5. **Radar anschließen.** IF an den Koppelkondensator, GND **kurz und direkt**
+   neben der Signalleitung (ADR-66: die Schleifenfläche ist die Antenne).
+   `rec` → Std sollte steigen, Arbeitspunkt bleiben.
+
+### Layoutregeln (aus ADR-65/66 teuer bezahlt)
+
+- **Sternmasse**: Radar-GND, IC-GND und ESP32-GND als drei eigene Drähte zum
+  selben Punkt. Keine Kette über die Schiene.
+- **IF-Strecke kurz und isoliert.** Ein blanker, frei stehender Draht am
+  Eingang ist eine Antenne — das war die Ursache der Selbstschwingung.
+- **Ausgangsleitung nicht parallel zur Eingangsleitung führen.** Kreuzen im
+  rechten Winkel, nie auf einer Strecke begleiten.
+- **100 nF unmittelbar am IC**, nicht am Ende der Versorgungsschiene.

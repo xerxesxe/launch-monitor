@@ -1,13 +1,20 @@
 # Projektstand & Übergabe
 
-**Stand: 29.07.2026.** Dieses Dokument ist der Einstiegspunkt für eine
+**Stand: 12.08.2026.** Dieses Dokument ist der Einstiegspunkt für eine
 neue Session ohne Vorwissen. Es sagt: wo wir stehen, was als Nächstes zu tun
 ist, und welche Entscheidungen schon gefallen sind.
+
+> **Korrektur 08.08.2026 (ADR-64 bis ADR-68):** Es gibt derzeit **keinen**
+> validierten Doppler-Nachweis. Der Handbewegungstest unten konnte so nie
+> auslösen, weil die Auswertung am Mikrofon hängt. Der bisherige
+> Verstärkeraufbau schwingt. **Nächste Aufgabe ist Block E** in
+> [`hardware-aufbau.md`](hardware-aufbau.md): Verstärker mit fester
+> Verstärkung (MCP602), danach Messungen nach den Regeln aus ADR-68.
 
 Reihenfolge zum Einlesen:
 1. **dieses Dokument** — Stand und offene Aufgaben
 2. [`hardware-aufbau.md`](hardware-aufbau.md) — der Aufbau am Gerät, **ist jetzt dran**
-3. [`entscheidungen.md`](entscheidungen.md) — 63 ADRs mit Messungen, das „Warum"
+3. [`entscheidungen.md`](entscheidungen.md) — 68 ADRs mit Messungen, das „Warum"
 4. [`bedienung.md`](bedienung.md) — Flashen, Konsole, Ausgabeformat
 5. [`uebergabe.md`](uebergabe.md) — die *ursprüngliche* Beschreibung, historisch
 
@@ -29,7 +36,7 @@ Reihenfolge zum Einlesen:
 | **5a. Block A am Gerät: Mock-Schuss → JSON** | ✅ **28.07. bestanden (ADR-61)** |
 | **5b. Block B: Mikrofon, Klatsch-Test** | ✅ **29.07. bestanden — 15/15 (ADR-62)** |
 | 5c. Block C/D: Radar + Verstärker verdrahtet | ✅ **29.07. — ADC misst 1,39 V ± 31 mV (ADR-63)** |
-| 5d. Handbewegungstest: Bewegung → Frequenz | ⏭️ **als Nächstes** |
+| 5d. Bewegung → Frequenz nachweisen | ❌ nicht belegt (ADR-68) — zuerst Block E |
 | 6. MQTT + HA-Discovery | offen |
 | 7. BLE-Skelett | offen |
 | 8. Doku: Tuning-Guide, Spektrogramm-Dump | offen |
@@ -90,13 +97,13 @@ durch — offen ist nur noch der Funktionsnachweis der Radarkette.
 
 ---
 
-## 🔜 Nächste Aufgabe: Handbewegungstest (5d)
+## Überholt: Handbewegungstest (5d), siehe Korrektur oben
 
 Alles ist verdrahtet und lebendig. **Der eine offene Nachweis:** erscheint eine
 Bewegung als Frequenz?
 
 ```bash
-WPY=/mnt/c/Users/Mother/AppData/Local/Programs/Python/Python313/python.exe
+WPY=/mnt/c/Pfad/zu/python.exe   # Python unter Windows
 "$WPY" host/tools/lm_console.py --port COM3 --cmd "debug on" --listen 45
 ```
 
@@ -307,7 +314,7 @@ echte Schläge gegen einen Range-Monitor.
 
 ## Remote, pre-push-Hook & CI
 
-Seit 26.07. nachts: **`github.com/xerxesxe/launch-monitor`** (privat).
+Seit 26.07. nachts: **`github.com/xerxesxe/launch-monitor`**.
 
 **Die aktive Absicherung ist der pre-push-Hook** (`githooks/pre-push`,
 ~1–2 s): Host-Build mit echtem Ausgangs-Check, alle Tests, Syntax-Check

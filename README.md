@@ -1,8 +1,19 @@
 # launch-monitor
 
+**English summary.** A DIY golf launch monitor built from an ESP32-S3 and a
+~24 GHz CDM324 Doppler radar. The goal is to measure club speed, ball speed and
+smash factor for about €55 in parts. The signal processing is plain C without
+ESP-IDF dependencies or heap allocation, and is covered by 16 host tests.
+**Work in progress: board, microphone trigger and analysis pipeline run on the
+device, but detecting a moving target with the radar has not been proven yet.**
+The documentation is in German.
+
+---
+
 DIY Golf Launch Monitor — ESP32-S3-Firmware, die aus einem **CDM324
 24,125-GHz-Doppler-Radar** Ball- und Schlägergeschwindigkeit sowie den
-Smash-Faktor extrahiert und per **Serial / MQTT / BLE** ausgibt.
+Smash-Faktor extrahiert und per serieller Schnittstelle als JSON ausgibt
+(MQTT und BLE sind geplant).
 
 Low-Cost-Nachbau (~55 €) der Kernfunktion eines Launch-Monitors
 (Vorbild: Shot Scope LM1 / Rapsodo MLM).
@@ -17,10 +28,20 @@ Low-Cost-Nachbau (~55 €) der Kernfunktion eines Launch-Monitors
 - **Ursprüngliche Projektbeschreibung:** [`docs/uebergabe.md`](docs/uebergabe.md)
 
 
-> **Status:** Hardware noch nicht eingetroffen. Die Firmware läuft im
-> **Mock-Betrieb** komplett durch (Signalquelle → Ringpuffer → Trigger →
-> Analyse → JSON) und ist host-verifiziert; die ESP-IDF-Anbindung ist verdrahtet,
-> aber ungetestet.
+> **Status (August 2026): in Arbeit, noch kein funktionierender Launch-Monitor.**
+>
+> | Baustein | Stand |
+> |---|---|
+> | Firmware auf dem Board, Auswertung im Mock-Betrieb | ✅ läuft (ADR-61) |
+> | Mikrofon-Trigger | ✅ 15 von 15 Klatschern erkannt (ADR-62) |
+> | Radar und Verstärker | verdrahtet, liefern ein Signal (ADR-63) |
+> | Bewegung sicher per Radar erkennen | ❌ **noch nicht nachgewiesen** (ADR-68) |
+> | Messung echter Schläge | offen |
+>
+> Frühere Hinweise auf einen Nachweis wurden zurückgezogen, weil sie innerhalb
+> der Streuung zweier Ruhemessungen lagen. Nächster Schritt ist ein Verstärker
+> mit fester Verstärkung
+> ([Block E](docs/hardware-aufbau.md#block-e--verstärker-mit-fester-verstärkung-mcp602)).
 
 ## Was das Gerät messen soll — und wie genau es das tut
 
@@ -99,7 +120,8 @@ launch-monitor/
 │   ├── partitions.csv        2,5 MB App (Default 1 MB reicht nicht)
 │   └── sdkconfig.defaults    240 MHz, -O2, Partitionen, FreeRTOS 1 kHz
 ├── host/                     Host-Build & Tests (kein IDF)
-│   ├── tests/                13 Tests, CTest
+│   ├── replay/               lm_replay: echte Aufzeichnungen durch die Firmware-Kette
+│   ├── tests/                16 Tests, CTest
 │   └── tools/
 │       ├── synth_shot.py     synthetische Signale (WAV/CSV, 7 Presets)
 │       ├── plot_spectrogram.py  ASCII-/PNG-Spektrogramm, Geschwindigkeitsprofil
@@ -108,8 +130,8 @@ launch-monitor/
 ```
 
 **Architektur-Regel:** Was rechnet oder entscheidet, gehört in `components/` und
-ist host-getestet. In `main/` bleibt nur Verdrahtung. Deshalb sind von Schritt 4
-fünf von sieben Bausteinen verifiziert, obwohl keine Hardware existiert.
+ist host-getestet. In `main/` bleibt nur Verdrahtung. So lässt sich fast alles
+ohne Hardware prüfen.
 
 ## Host-Build & Tests (ohne Hardware)
 
@@ -130,7 +152,7 @@ ctest --test-dir build/asan --output-on-failure
 # WSL2: falls ASan hängt (bekanntes ASLR-Problem), `setarch -R ctest ...`
 ```
 
-**Test-Status: 13/13 grün**, `-pedantic -Wall -Wextra -Werror` warnungsfrei,
+**Test-Status: 16/16 grün**, `-pedantic -Wall -Wextra -Werror` warnungsfrei,
 ASan+UBSan clean.
 
 | Test | prüft |
@@ -147,10 +169,14 @@ ASan+UBSan clean.
 | `test_lm_trigger` | Impact-Trigger: Warmlauf, Entprellung, Re-Arm |
 | `test_shot_json` | JSON-Format + Trunkierungsschutz |
 | `test_lm_console` | serielle Kommandos + Überlaufschutz |
+| `test_lm_ring_race` | Ringpuffer bei gleichzeitigem Schreiben und Lesen |
+| `test_lm_tune` | Tuning-Werte zur Laufzeit ändern |
+| `test_replay` | Wiedergabe von `rec`-Aufzeichnungen |
 | `test_mock_chain` | **komplette Kette** Mock → Ring → Analyse → JSON |
 
-Die ESP-IDF-Dateien lassen sich hier nicht kompilieren (keine Toolchain), sind
-aber syntaktisch geprüft — in **beiden** Betriebsarten:
+Die ESP-IDF-Dateien brauchen die IDF-Toolchain (per Docker, siehe
+[`docs/bedienung.md`](docs/bedienung.md)). Ohne sie gibt es eine schnelle
+Syntaxprüfung für **beide** Betriebsarten:
 
 ```bash
 bash host/tools/syntax_check_firmware.sh
@@ -180,8 +206,6 @@ zeigt den Schläger-Chirp und den Ball-Ton samt SNR pro Frame.
 
 ## Firmware-Build (ESP-IDF ≥ v5.2, Waveshare ESP32-S3-Zero)
 
-> Skelett — Bring-up in Schritt 4.
-
 Ausführlich in [`docs/bedienung.md`](docs/bedienung.md). Kurzfassung:
 
 ```bash
@@ -206,7 +230,9 @@ per `mock` auf der Konsole; `help` zeigt alle Kommandos.
 - [x] 4b/4c. Zweiter Review, Board-Festlegung, Frame-Culling
 - [x] 4d/4e. Trigger-Jitter-Fix, IDF-Härtung, `rec`+`lm_replay`, `set`,
       Diagnose, Remote+CI (60 ADRs)
-- [ ] **5. Hardware-Bring-up: `adc_continuous` + I2S-Trigger am echten Aufbau**
+- [x] 5a/5b. Board und Mikrofon-Trigger am echten Aufbau (ADR-61/62)
+- [x] 5c. Radar und Verstärker verdrahtet (ADR-63)
+- [ ] **5d. Bewegung sicher per Radar nachweisen** (Block E, ADR-68)
 - [ ] 6. MQTT + HA-Discovery
 - [ ] 7. BLE-Skelett (GATT, Notify)
 - [ ] 8. Doku: Flash-Anleitung, serielle Kommandos, Tuning-Guide
@@ -231,7 +257,7 @@ Hardware-Belange (Pins, ADC-Dämpfung, Trigger, Tasks) stehen in
 | `LM_BALL_MIN_CONSIST` | 2 | härteste Konstante — entscheidet über `valid` |
 | `LM_SMASH_MIN` / `MAX` | 1,05 / 1,60 | Untergrenze bewusst > 1,0: smash == 1,00 ist die Signatur eines Phantom-Schusses |
 | `LM_CONF_SNR_LO/HI_DB` | 18 / 45 | Confidence-Skala; enthält den FFT-Prozessgewinn von +26,5 dB |
-| `LM_GAIN_DB` | 50 | MAX9814-Gain. **Lieber zu niedrig**: Übersteuerung erzeugt Harmonische |
+| `LM_GAIN_DB` | 40 | MAX9814-Gain (in `config.h`). **Lieber zu niedrig**: Übersteuerung erzeugt Harmonische |
 
 Pinbelegung für den **Waveshare ESP32-S3-Zero**: ADC-Radar **GPIO1**
 (`ADC1_CH0` — ADC2 ist auf dem S3 laut Errata ADC-183 für DMA defekt),

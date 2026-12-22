@@ -5,7 +5,7 @@ Gebaut fuer den Bring-up unter WSL2: Windows haelt den COM-Port, WSL das Repo.
 Das Skript laeuft mit der WINDOWS-Python (pyserial dort installiert), wird aber
 aus WSL heraus aufgerufen:
 
-    WPY=/mnt/c/Users/Mother/AppData/Local/Programs/Python/Python313/python.exe
+    WPY=/mnt/c/Pfad/zu/python.exe
     $WPY host/tools/lm_console.py --port COM3 --cmd stats
     $WPY host/tools/lm_console.py --port COM3 --reset --listen 12
     $WPY host/tools/lm_console.py --port COM3 --cmd rec --listen 25 --out log.txt

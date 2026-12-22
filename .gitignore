@@ -35,3 +35,6 @@ venv/
 
 # ---- Rohdaten-Mitschnitte vom Geraet ----
 captures/
+
+# Partitionstabelle gehört zum Firmware-Build, trotz *.csv oben
+!firmware/partitions.csv
